@@ -185,10 +185,9 @@
               stroke: AXIS,
               grid: { stroke: GRID, width: 1 },
               ticks: { stroke: GRID, width: 1 },
-              // wide enough for the longest label, "16.0018 V" needs more
-              // than a fixed width when zoomed in
-              size: (_u, values) =>
-                values?.length ? Math.max(...values.map((v) => v.length)) * 7.5 + 18 : 70,
+              // one width for all three, so their time axes line up; enough
+              // for "16.0018 V" when zoomed in
+              size: 92,
               // as many decimals as the tick step needs, zoomed in on a
               // flat rail fixed ones would print the same label twice
               values: (_u, vals, _axis, _space, incr) => {
