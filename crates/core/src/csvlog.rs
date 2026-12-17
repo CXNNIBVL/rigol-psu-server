@@ -205,6 +205,86 @@ fn open_file<'a>(
     Ok(files.get_mut(&key).unwrap())
 }
 
+/// A stretch of one channel's CSV log, column wise as the plot wants it.
+/// `None` is a gap (supply not answering), never zero.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct History {
+    /// Unix seconds.
+    pub t: Vec<f64>,
+    pub volt: Vec<Option<f64>>,
+    pub curr: Vec<Option<f64>>,
+    pub power: Vec<Option<f64>>,
+    /// How many logged rows each point averages, 1 when nothing was thinned.
+    pub rows_per_point: usize,
+}
+
+/// Read `slot`/`id` from the day files covering `since..=until`, thinned to at
+/// most `max_points` by averaging runs of consecutive rows. A missing day file
+/// is no error, the channel was just not logging then.
+pub fn read_history(
+    dir: &Path,
+    slot: &str,
+    id: ChannelId,
+    since: SystemTime,
+    until: SystemTime,
+    max_points: usize,
+) -> io::Result<History> {
+    let since_s = since
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let until_s = until
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+
+    let mut rows: Vec<(f64, [Option<f64>; 3])> = Vec::new();
+    let mut day = since_s.max(0.0) as u64 / 86_400;
+    let last_day = until_s.max(0.0) as u64 / 86_400;
+    while day <= last_day {
+        let (name, _) = utc_stamp(Duration::from_secs(day * 86_400));
+        let path = dir.join(format!("{slot}_{id}_{name}.csv"));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => rows.extend(
+                text.lines()
+                    .skip(1)
+                    .filter_map(parse_row)
+                    .filter(|(t, _)| *t >= since_s && *t <= until_s),
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        day += 1;
+    }
+
+    let per = rows.len().div_ceil(max_points.max(1)).max(1);
+    let mut history = History {
+        rows_per_point: per,
+        ..Default::default()
+    };
+    for chunk in rows.chunks(per) {
+        history.t.push(chunk[0].0);
+        let mean = |k: usize| {
+            let v: Vec<f64> = chunk.iter().filter_map(|(_, r)| r[k]).collect();
+            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+        };
+        history.volt.push(mean(0));
+        history.curr.push(mean(1));
+        history.power.push(mean(2));
+    }
+    Ok(history)
+}
+
+/// `unix_s` and the three values of one CSV row, `None` for a broken row.
+fn parse_row(line: &str) -> Option<(f64, [Option<f64>; 3])> {
+    let mut f = line.split(',');
+    let _time_utc = f.next()?;
+    let t = f.next()?.parse().ok()?;
+    let mut value = || f.next().map(|v| v.parse().ok());
+    Some((t, [value()?, value()?, value()?]))
+}
+
 /// `("YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS.mmmZ")` for a time since the epoch.
 fn utc_stamp(since_epoch: Duration) -> (String, String) {
     let secs = since_epoch.as_secs();

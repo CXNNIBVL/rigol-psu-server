@@ -471,3 +471,29 @@ async fn the_log_interval_is_set_within_the_poll_rate_and_an_hour() {
 
     h.supervisor.shutdown().await;
 }
+
+#[tokio::test]
+async fn history_of_a_channel_that_never_logged_is_empty_not_an_error() {
+    let h = harness();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/devices/psu1/channels/CH1/history?since=0"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["t"], serde_json::json!([]));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/devices/nope/channels/CH1/history?since=0"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    h.supervisor.shutdown().await;
+}

@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use dp832::{ChannelId, Measurement};
-use psu_core::{Config, CsvLogger, DeviceStatus, OfflineCode, Supervisor, SystemState};
+use psu_core::{
+    read_history, Config, CsvLogger, DeviceStatus, OfflineCode, Supervisor, SystemState,
+};
 
 const CONFIG: &str = r#"
 bind = "127.0.0.1:8080"
@@ -184,4 +186,55 @@ fn nothing_is_written_before_the_first_reading() {
     let text = read(dir.path(), "psu1_CH1_2026-12-17.csv");
     assert_eq!(text.lines().count(), 2);
     assert!(text.lines().nth(1).unwrap().contains(",5.0000,"));
+}
+
+#[test]
+fn history_spans_day_files_keeps_gaps_and_thins_by_averaging() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut logger = logger(dir.path());
+    let start = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 2);
+
+    // four rows over midnight, the third one a real outage
+    let mut s = state();
+    for (i, volt) in [1.0, 3.0, f64::NAN, 5.0].into_iter().enumerate() {
+        if volt.is_nan() {
+            s.device_mut("psu1").unwrap().status = DeviceStatus::Offline {
+                code: OfflineCode::Timeout,
+                message: "x".into(),
+            };
+            let ch = s
+                .device_mut("psu1")
+                .unwrap()
+                .channel_mut(ChannelId::Ch1)
+                .unwrap();
+            ch.measurement = None;
+        } else {
+            online(&mut s, volt, 1.0);
+        }
+        logger
+            .record(&s, start + Duration::from_secs(i as u64))
+            .unwrap();
+    }
+    assert!(dir.path().join("psu1_CH1_2026-12-18.csv").exists());
+
+    let until = start + Duration::from_secs(10);
+    let all = read_history(dir.path(), "psu1", ChannelId::Ch1, start, until, 100).unwrap();
+    assert_eq!(all.t.len(), 4);
+    assert_eq!(all.volt, [Some(1.0), Some(3.0), None, Some(5.0)]);
+    assert_eq!(all.rows_per_point, 1);
+
+    let thin = read_history(dir.path(), "psu1", ChannelId::Ch1, start, until, 2).unwrap();
+    assert_eq!(thin.rows_per_point, 2);
+    // the gap does not drag the mean down, it is left out
+    assert_eq!(thin.volt, [Some(2.0), Some(5.0)]);
+
+    let later = start + Duration::from_secs(1);
+    let tail = read_history(dir.path(), "psu1", ChannelId::Ch1, later, until, 100).unwrap();
+    assert_eq!(tail.t.len(), 3, "rows before `since` are left out");
+
+    let none = read_history(dir.path(), "psu2", ChannelId::Ch1, start, until, 100).unwrap();
+    assert!(
+        none.t.is_empty(),
+        "a channel that never logged is just empty"
+    );
 }

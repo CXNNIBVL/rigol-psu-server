@@ -9,6 +9,7 @@ import type {
   Protection,
   Setpoint,
 } from './types';
+import type { History } from './history';
 
 export class ApiFailure extends Error {
   constructor(readonly detail: ApiError) {
@@ -58,6 +59,12 @@ export const getLogSettings = () => request<LogSettings>('/api/log', 'GET');
 
 export const setLogInterval = (interval_secs: number) =>
   request<LogSettings>('/api/log', 'PUT', { interval_secs });
+
+export const getHistory = (slot: string, channel: ChannelId, since: number, points: number) =>
+  request<History>(
+    `/api/devices/${slot}/channels/${channel}/history?since=${since}&points=${points}`,
+    'GET',
+  );
 
 // -- presets and profiles ---------------------------------------------------
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -41,6 +41,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
         .route("/log", get(get_log_settings).put(put_log_settings))
+        .route(
+            "/devices/{slot}/channels/{channel}/history",
+            get(get_history),
+        )
         .route("/stream", get(stream))
         .route("/openapi.json", get(openapi_json))
         .merge(crate::profiles::routes());
@@ -292,6 +296,62 @@ pub async fn put_log_settings(
         "CSV log interval changed"
     );
     Ok(Json(log_settings(&state.log)))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct HistoryQuery {
+    /// Unix seconds, the start of the stretch.
+    pub since: f64,
+    /// At most this many points, longer stretches are averaged down. Default
+    /// 2000, at most 20000.
+    pub points: Option<usize>,
+}
+
+#[utoipa::path(
+    get, path = "/api/devices/{slot}/channels/{channel}/history", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,), HistoryQuery),
+    responses(
+        (status = 200, description = "What the CSV log holds for this channel from `since` \
+            until now. Empty when it was not logging.", body = psu_core::History),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn get_history(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<psu_core::History>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+    validate_finite(query.since, "since")?;
+    let points = query.points.unwrap_or(2000).clamp(1, 20_000);
+    let now = std::time::SystemTime::now();
+    // a window starting before the epoch or in the future just reads nothing
+    let since =
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(query.since.clamp(0.0, 1e11));
+
+    let dir = state.log.dir().to_path_buf();
+    // a day of 2 Hz rows is some MB to parse, keep it off the async workers
+    let history = tokio::task::spawn_blocking(move || {
+        psu_core::read_history(&dir, &slot, channel, since, now, points)
+    })
+    .await
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "LOG_READ_FAILED",
+            e.to_string(),
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "LOG_READ_FAILED",
+            e.to_string(),
+        )
+    })?;
+
+    Ok(Json(history))
 }
 
 /// Full state snapshots, pushed on every publish tick.
