@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use dp832::{Transport, UsbTmcTransport};
-use psu_core::{stale_claims, Config, Store, Supervisor};
+use psu_core::{stale_claims, Config, CsvLogger, Store, Supervisor};
 use tracing_subscriber::EnvFilter;
 
 use server::routes::{self, AppState};
@@ -182,6 +182,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    if let Some(logger) = CsvLogger::from_config(&config) {
+        spawn_csv_logger(logger, Arc::clone(&supervisor));
+    }
+
     let app = routes::router(state)
         .fallback(routes::fallback)
         .layer(tower_http::trace::TraceLayer::new_for_http());
@@ -202,6 +206,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     supervisor.shutdown().await;
 
     Ok(())
+}
+
+/// Write the CSV rows on their own thread: file I/O has no business on the
+/// async workers, and a slow disk must not hold up polling or the UI.
+///
+/// Not joined at shutdown, every row is flushed as it is written.
+fn spawn_csv_logger(mut logger: CsvLogger, supervisor: Arc<Supervisor>) {
+    let targets: Vec<_> = logger.targets().collect();
+    tracing::info!(
+        dir = %logger.dir().display(),
+        interval_secs = logger.interval().as_secs_f64(),
+        channels = %targets.join(" "),
+        "logging channels to CSV"
+    );
+    std::thread::Builder::new()
+        .name("csv-log".into())
+        .spawn(move || {
+            let interval = logger.interval();
+            let mut next = std::time::Instant::now();
+            let mut failing = false;
+            loop {
+                // fixed cadence, a slow write must not make the rows drift
+                next += interval;
+                match logger.record(&supervisor.snapshot(), std::time::SystemTime::now()) {
+                    Ok(()) if failing => {
+                        tracing::info!("CSV logging works again");
+                        failing = false;
+                    }
+                    Ok(()) => {}
+                    // say it once, not every interval
+                    Err(e) if !failing => {
+                        tracing::warn!(error = %e, dir = %logger.dir().display(), "could not write CSV log");
+                        failing = true;
+                    }
+                    Err(_) => {}
+                }
+                let now = std::time::Instant::now();
+                if next > now {
+                    std::thread::sleep(next - now);
+                } else {
+                    next = now;
+                }
+            }
+        })
+        .expect("could not start the CSV log thread");
 }
 
 #[cfg(feature = "simulation")]

@@ -187,3 +187,20 @@ fn rejects_a_zero_poll_rate() {
 fn rejects_a_config_with_no_supplies() {
     assert!(parse("bind = \"127.0.0.1:8080\"\n").is_err());
 }
+
+#[test]
+fn logging_is_off_unless_a_channel_asks_for_it() {
+    let config = parse(VALID).unwrap();
+    assert!(config.supplies[0].channels.iter().all(|c| !c.log));
+    assert_eq!(config.log.interval_secs, 1.0);
+    assert_eq!(
+        config.log.dir,
+        std::path::Path::new("/var/lib/rigol-psu/log")
+    );
+}
+
+#[test]
+fn rejects_a_non_positive_log_interval() {
+    let text = VALID.replacen("\n[[psu]]", "\n[log]\ninterval_secs = 0\n\n[[psu]]", 1);
+    assert!(parse(&text).unwrap_err().contains("log.interval_secs"));
+}

@@ -59,6 +59,9 @@ pub struct Config {
     #[serde(default)]
     pub lock: LockConfig,
 
+    #[serde(default)]
+    pub log: LogConfig,
+
     #[serde(rename = "psu")]
     pub supplies: Vec<SupplyConfig>,
 }
@@ -114,6 +117,44 @@ impl LockConfig {
     }
 }
 
+/// Where and how often channels marked `log = true` are written to CSV.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogConfig {
+    /// One file per channel and UTC day lands here. Must be writable by the
+    /// service, which under the shipped unit means somewhere below
+    /// `/var/lib/rigol-psu`.
+    #[serde(default = "LogConfig::default_dir")]
+    pub dir: PathBuf,
+    /// Seconds between two rows. Faster than `poll.measurement_hz` only
+    /// repeats the same reading.
+    #[serde(default = "LogConfig::default_interval")]
+    pub interval_secs: f64,
+}
+
+impl LogConfig {
+    fn default_dir() -> PathBuf {
+        PathBuf::from("/var/lib/rigol-psu/log")
+    }
+
+    fn default_interval() -> f64 {
+        1.0
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs_f64(self.interval_secs)
+    }
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            dir: Self::default_dir(),
+            interval_secs: Self::default_interval(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplyConfig {
@@ -138,6 +179,9 @@ pub struct ChannelConfig {
     pub id: String,
     pub max_volt: f64,
     pub max_curr: f64,
+    /// Write this channel's V/I/P to CSV, see [`LogConfig`].
+    #[serde(default)]
+    pub log: bool,
 }
 
 impl ChannelConfig {
@@ -193,6 +237,13 @@ impl Config {
             return Err(invalid(format!(
                 "poll.setpoint_hz must be a positive number, got {}",
                 self.poll.setpoint_hz
+            )));
+        }
+
+        if !(self.log.interval_secs.is_finite() && self.log.interval_secs > 0.0) {
+            return Err(invalid(format!(
+                "log.interval_secs must be a positive number, got {}",
+                self.log.interval_secs
             )));
         }
 
