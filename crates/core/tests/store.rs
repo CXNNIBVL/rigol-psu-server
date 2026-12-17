@@ -341,3 +341,30 @@ fn ignores_a_low_trip_point_that_is_switched_off() {
     p.ovp_enabled = false;
     assert!(s.create_preset(&p).is_ok());
 }
+
+#[test]
+fn logging_is_switched_per_channel_and_survives_a_reopen() {
+    use dp832::ChannelId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+
+    let s = Store::open(&path).unwrap();
+    assert!(s.logged_channels().unwrap().is_empty());
+    s.set_logging("psu1", ChannelId::Ch1, true).unwrap();
+    s.set_logging("psu1", ChannelId::Ch1, true).unwrap();
+    s.set_logging("psu2", ChannelId::Ch3, true).unwrap();
+    s.set_logging("psu2", ChannelId::Ch2, false).unwrap();
+    drop(s);
+
+    let s = Store::open(&path).unwrap();
+    assert_eq!(
+        s.logged_channels().unwrap(),
+        [
+            ("psu1".to_string(), ChannelId::Ch1),
+            ("psu2".to_string(), ChannelId::Ch3)
+        ]
+    );
+    s.set_logging("psu1", ChannelId::Ch1, false).unwrap();
+    assert_eq!(s.logged_channels().unwrap().len(), 1);
+}

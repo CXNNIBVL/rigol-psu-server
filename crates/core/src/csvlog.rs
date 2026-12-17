@@ -1,8 +1,13 @@
-//! CSV recording of V/I/P for channels marked `log = true`.
+//! CSV recording of V/I/P for channels with logging switched on.
+//!
+//! Which channels is switched from the UI and kept in the store; it reaches
+//! the logger through the published state (`ChannelView::logging`), so the
+//! logger needs no knowledge of the store.
 //!
 //! One file per channel and UTC day, `<slot>_<CH>_<YYYY-MM-DD>.csv`, appended
 //! to and flushed on every row so a crash loses at most the current row. A
-//! restart on the same day continues the same file.
+//! restart, or switching a channel off and on again, on the same day continues
+//! the same file.
 //!
 //! Absent knowledge stays absent here too: while a supply is not answering the
 //! row is still written, with empty value fields, so a gap in the readings is
@@ -29,33 +34,20 @@ struct OpenFile {
 pub struct CsvLogger {
     dir: PathBuf,
     interval: Duration,
-    targets: Vec<(String, ChannelId)>,
     files: BTreeMap<(String, ChannelId), OpenFile>,
 }
 
 impl CsvLogger {
-    /// `None` when no channel is marked for logging.
-    pub fn from_config(config: &Config) -> Option<Self> {
-        let targets: Vec<_> = config
-            .supplies
-            .iter()
-            .flat_map(|s| {
-                s.channels
-                    .iter()
-                    .filter(|c| c.log)
-                    .filter_map(|c| c.channel_id())
-                    .map(|id| (s.slot.clone(), id))
-            })
-            .collect();
-        if targets.is_empty() {
-            return None;
-        }
-        Some(Self {
-            dir: config.log.dir.clone(),
-            interval: config.log.interval(),
-            targets,
+    pub fn new(dir: impl Into<PathBuf>, interval: Duration) -> Self {
+        Self {
+            dir: dir.into(),
+            interval,
             files: BTreeMap::new(),
-        })
+        }
+    }
+
+    pub fn from_config(config: &Config) -> Self {
+        Self::new(config.log.dir.clone(), config.log.interval())
     }
 
     pub fn dir(&self) -> &Path {
@@ -66,13 +58,21 @@ impl CsvLogger {
         self.interval
     }
 
-    /// Channels being logged, as `slot/CH`.
-    pub fn targets(&self) -> impl Iterator<Item = String> + '_ {
-        self.targets.iter().map(|(slot, id)| format!("{slot}/{id}"))
-    }
-
-    /// Append one row per logged channel, taken from `state` and stamped `now`.
+    /// Append one row per channel with logging on, taken from `state` and
+    /// stamped `now`. Files of channels switched off are closed.
     pub fn record(&mut self, state: &SystemState, now: SystemTime) -> io::Result<()> {
+        let logged: Vec<_> = state
+            .devices
+            .iter()
+            .flat_map(|d| d.channels.iter().filter(|c| c.logging).map(move |c| (d, c)))
+            .collect();
+
+        self.files
+            .retain(|(slot, id), _| logged.iter().any(|(d, c)| d.slot == *slot && c.id == *id));
+        if logged.is_empty() {
+            return Ok(());
+        }
+
         let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let (day, time_utc) = utc_stamp(since_epoch);
         let unix_s = format!(
@@ -83,15 +83,13 @@ impl CsvLogger {
 
         std::fs::create_dir_all(&self.dir)?;
 
-        for (slot, id) in &self.targets {
-            let device = state.device(slot);
-            let channel = device.and_then(|d| d.channel(*id));
-            let status = match device.map(|d| &d.status) {
-                Some(DeviceStatus::Online) => "online",
-                Some(DeviceStatus::Offline { .. }) | None => "offline",
-                Some(DeviceStatus::Quarantined { .. }) => "quarantined",
+        for (device, channel) in logged {
+            let status = match device.status {
+                DeviceStatus::Online => "online",
+                DeviceStatus::Offline { .. } => "offline",
+                DeviceStatus::Quarantined { .. } => "quarantined",
             };
-            let (volt, curr, power) = match channel.and_then(|c| c.measurement) {
+            let (volt, curr, power) = match channel.measurement {
                 Some(m) => (
                     format!("{:.4}", m.volt),
                     format!("{:.4}", m.curr),
@@ -99,13 +97,13 @@ impl CsvLogger {
                 ),
                 None => Default::default(),
             };
-            let output_on = match channel.and_then(|c| c.output_on) {
+            let output_on = match channel.output_on {
                 Some(true) => "1",
                 Some(false) => "0",
                 None => "",
             };
 
-            let file = open_file(&mut self.files, &self.dir, slot, *id, &day)?;
+            let file = open_file(&mut self.files, &self.dir, &device.slot, channel.id, &day)?;
             writeln!(
                 file.out,
                 "{time_utc},{unix_s},{volt},{curr},{power},{output_on},{status}"

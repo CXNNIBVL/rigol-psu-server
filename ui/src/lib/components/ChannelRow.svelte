@@ -10,7 +10,7 @@
     trim,
     UNKNOWN,
   } from '../format';
-  import { ApiFailure, setOutput, setSetpoint } from '../api';
+  import { ApiFailure, setLogging, setOutput, setSetpoint } from '../api';
   import StatusBadge from './StatusBadge.svelte';
   import ActionIcon from './ActionIcon.svelte';
   import PowerButton from './PowerButton.svelte';
@@ -124,6 +124,22 @@
     }
   }
 
+  // CSV logging. Like the output, the button keeps showing what the server
+  // publishes; the switch only shows up there with the next snapshot.
+  let logBusy = $state(false);
+
+  async function toggleLogging() {
+    error = null;
+    logBusy = true;
+    try {
+      await setLogging(device.slot, channel.id, !channel.logging);
+    } catch (e) {
+      error = e instanceof ApiFailure ? e.detail.message : String(e);
+    } finally {
+      logBusy = false;
+    }
+  }
+
   // A live row is the one worth looking at; an idle one recedes without
   // disappearing. Whole literal strings — Tailwind cannot see an assembled one.
   const ROW: Record<typeof presentation, string> = {
@@ -176,6 +192,23 @@
           {channel.claimed_by.profile_name}
         </span>
       {/if}
+      <!-- Available on an offline supply too: logging goes on, as gaps. -->
+      <button
+        type="button"
+        class="btn btn-sm text-xs px-2 py-0.5 {channel.logging
+          ? 'preset-filled-error-500'
+          : 'preset-outlined-surface-500 opacity-60 hover:opacity-100'}"
+        aria-pressed={channel.logging}
+        aria-label="{channel.id} CSV logging"
+        title={channel.logging
+          ? 'Writing V/I/P of this channel to CSV on the server. Click to stop.'
+          : 'Write V/I/P of this channel to CSV on the server.'}
+        disabled={logBusy}
+        onclick={toggleLogging}
+        data-testid="log-toggle"
+      >
+        <span aria-hidden="true">{channel.logging ? '●' : '○'}</span> Log
+      </button>
     </span>
   </th>
 

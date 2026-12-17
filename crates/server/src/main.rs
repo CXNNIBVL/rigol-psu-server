@@ -182,9 +182,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    if let Some(logger) = CsvLogger::from_config(&config) {
-        spawn_csv_logger(logger, Arc::clone(&supervisor));
+    // which channels log is kept in the store, carry it into the state once;
+    // after that the log route updates both
+    match store.logged_channels() {
+        Ok(logged) => supervisor.set_logging(&logged),
+        Err(e) => tracing::warn!(error = %e, "could not read which channels log to CSV"),
     }
+    spawn_csv_logger(CsvLogger::from_config(&config), Arc::clone(&supervisor));
 
     let app = routes::router(state)
         .fallback(routes::fallback)
@@ -213,12 +217,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// Not joined at shutdown, every row is flushed as it is written.
 fn spawn_csv_logger(mut logger: CsvLogger, supervisor: Arc<Supervisor>) {
-    let targets: Vec<_> = logger.targets().collect();
     tracing::info!(
         dir = %logger.dir().display(),
         interval_secs = logger.interval().as_secs_f64(),
-        channels = %targets.join(" "),
-        "logging channels to CSV"
+        "CSV logging ready, channels are switched in the UI"
     );
     std::thread::Builder::new()
         .name("csv-log".into())

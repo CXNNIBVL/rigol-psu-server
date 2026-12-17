@@ -189,9 +189,8 @@ fn rejects_a_config_with_no_supplies() {
 }
 
 #[test]
-fn logging_is_off_unless_a_channel_asks_for_it() {
+fn applies_documented_log_defaults() {
     let config = parse(VALID).unwrap();
-    assert!(config.supplies[0].channels.iter().all(|c| !c.log));
     assert_eq!(config.log.interval_secs, 1.0);
     assert_eq!(
         config.log.dir,

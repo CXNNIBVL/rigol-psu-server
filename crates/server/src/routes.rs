@@ -38,6 +38,7 @@ pub fn router(state: AppState) -> Router {
             "/devices/{slot}/channels/{channel}/output",
             post(post_output),
         )
+        .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
         .route("/stream", get(stream))
         .route("/openapi.json", get(openapi_json))
         .merge(crate::profiles::routes());
@@ -86,6 +87,11 @@ pub struct ProtectionBody {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct OutputBody {
     pub on: bool,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct LoggingBody {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -190,6 +196,38 @@ pub async fn post_output(
         .set_output(&slot, channel, body.on)
         .await
         .map_err(|e| ApiError::from_command(e).at(&slot, Some(channel.to_string())))?;
+
+    Ok(Json(Accepted { ok: true }))
+}
+
+#[utoipa::path(
+    put, path = "/api/devices/{slot}/channels/{channel}/log", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,)),
+    request_body = LoggingBody,
+    responses(
+        (status = 200, body = Accepted),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn put_logging(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Json(body): Json<LoggingBody>,
+) -> Result<Json<Accepted>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    // offline supplies can be switched too, they are logged as gaps
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+
+    state
+        .store
+        .set_logging(&slot, channel, body.enabled)
+        .map_err(crate::profiles::store_error)?;
+    let logged = state
+        .store
+        .logged_channels()
+        .map_err(crate::profiles::store_error)?;
+    state.supervisor.set_logging(&logged);
+    tracing::info!(slot = %slot, channel = %channel, enabled = body.enabled, "CSV logging switched");
 
     Ok(Json(Accepted { ok: true }))
 }

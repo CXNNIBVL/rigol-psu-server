@@ -48,8 +48,9 @@ setpoint_hz = 0.5
 idle_timeout_secs = 60
 
 [log]
-# Channels with `log = true` (see below) get their voltage, current and power
-# written to CSV, one file per channel and UTC day:
+# Channels switched to logging in the UI (the "Log" toggle in each channel row)
+# get their voltage, current and power written to CSV, one file per channel and
+# UTC day. Which channels log is kept in the database and survives a restart:
 #   <dir>/<slot>_<CH>_<YYYY-MM-DD>.csv
 #   time_utc,unix_s,volt,curr,power,output_on,status
 # While a supply is not answering the row is still written, with the value
@@ -88,13 +89,10 @@ serial = "DP8XXXXXXXXX1"
   # CH1 and CH2 are rated 30 V / 3 A; CH3 is 5 V / 3 A. A limit above the
   # channel's rating is rejected, because it could never bind and would give a
   # false sense of protection.
-  #
-  # `log = true` records the channel to CSV, see [log] above. Off by default.
   [[psu.channel]]
   id = "CH1"
   max_volt = 5.5
   max_curr = 2.0
-  log = true
 
   [[psu.channel]]
   id = "CH2"

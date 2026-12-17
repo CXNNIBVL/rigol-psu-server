@@ -60,6 +60,8 @@ export interface ChannelView {
    */
   claimed_by: Claim | null;
   violation: ClampViolation | null;
+  /** Whether the server writes this channel's V/I/P to CSV. */
+  logging: boolean;
 }
 
 export type OfflineCode =

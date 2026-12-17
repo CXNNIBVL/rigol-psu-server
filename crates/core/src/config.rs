@@ -117,7 +117,8 @@ impl LockConfig {
     }
 }
 
-/// Where and how often channels marked `log = true` are written to CSV.
+/// Where and how often channels switched to logging in the UI are written to
+/// CSV. Which channels is not configured here, it is kept in the store.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
@@ -179,9 +180,6 @@ pub struct ChannelConfig {
     pub id: String,
     pub max_volt: f64,
     pub max_curr: f64,
-    /// Write this channel's V/I/P to CSV, see [`LogConfig`].
-    #[serde(default)]
-    pub log: bool,
 }
 
 impl ChannelConfig {

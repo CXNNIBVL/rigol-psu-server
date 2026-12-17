@@ -27,6 +27,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../../../migrations/003_channel_claims.sql"),
     ),
+    (
+        4,
+        include_str!("../../../migrations/004_channel_logging.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -667,5 +671,46 @@ fn duplicate_or(e: rusqlite::Error, kind: &'static str, name: &str) -> StoreErro
             }
         }
         _ => StoreError::Sql(e),
+    }
+}
+
+impl Store {
+    // -- CSV logging --------------------------------------------------------
+
+    /// Switch CSV logging of one channel on or off. Idempotent both ways.
+    pub fn set_logging(&self, slot: &str, channel: ChannelId, on: bool) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        if on {
+            conn.execute(
+                "INSERT OR IGNORE INTO channel_logging (slot, channel) VALUES (?1, ?2)",
+                params![slot, channel.as_scpi()],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM channel_logging WHERE slot = ?1 AND channel = ?2",
+                params![slot, channel.as_scpi()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Every channel with CSV logging switched on, as `(slot, channel)`.
+    pub fn logged_channels(&self) -> Result<Vec<(String, ChannelId)>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT slot, channel FROM channel_logging ORDER BY slot, channel")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(slot, text)| {
+                let channel = text
+                    .parse()
+                    .map_err(|_| StoreError::BadChannel(text.clone()))?;
+                Ok((slot, channel))
+            })
+            .collect()
     }
 }

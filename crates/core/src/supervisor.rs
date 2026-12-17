@@ -114,6 +114,19 @@ impl Supervisor {
         }
     }
 
+    /// Replace which channels are marked for CSV logging. Like claims, the
+    /// store owns this and the supervisor only carries it into the state.
+    pub fn set_logging(&self, logged: &[(String, ChannelId)]) {
+        let mut state = self.state.write().unwrap();
+        for device in &mut state.devices {
+            for channel in &mut device.channels {
+                channel.logging = logged
+                    .iter()
+                    .any(|(slot, id)| *slot == device.slot && *id == channel.id);
+            }
+        }
+    }
+
     /// Stamp and publish the current state. Called on the publish timer.
     pub fn publish(&self) {
         let snapshot = {

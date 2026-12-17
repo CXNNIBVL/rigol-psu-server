@@ -367,3 +367,58 @@ mod openapi {
         h.supervisor.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn logging_is_switched_per_channel_and_published() {
+    let h = harness();
+    let logging = |state: &psu_core::SystemState, ch: dp832::ChannelId| {
+        state.device("psu1").unwrap().channel(ch).unwrap().logging
+    };
+    assert!(!logging(&h.supervisor.snapshot(), dp832::ChannelId::Ch1));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put(
+            "/api/devices/psu1/channels/CH1/log",
+            serde_json::json!({ "enabled": true }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = h.supervisor.snapshot();
+    assert!(logging(&state, dp832::ChannelId::Ch1));
+    assert!(!logging(&state, dp832::ChannelId::Ch2));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put(
+            "/api/devices/psu1/channels/CH1/log",
+            serde_json::json!({ "enabled": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!logging(&h.supervisor.snapshot(), dp832::ChannelId::Ch1));
+
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn logging_an_unknown_slot_or_channel_is_a_404() {
+    let h = harness();
+    for uri in [
+        "/api/devices/nope/channels/CH1/log",
+        "/api/devices/psu1/channels/CH9/log",
+    ] {
+        let response = h
+            .router
+            .clone()
+            .oneshot(put(uri, serde_json::json!({ "enabled": true })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    h.supervisor.shutdown().await;
+}

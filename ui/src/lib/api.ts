@@ -50,6 +50,9 @@ export const setProtection = (slot: string, channel: ChannelId, p: Protection) =
 export const setOutput = (slot: string, channel: ChannelId, on: boolean) =>
   send(`/api/devices/${slot}/channels/${channel}/output`, 'POST', { on });
 
+export const setLogging = (slot: string, channel: ChannelId, enabled: boolean) =>
+  send(`/api/devices/${slot}/channels/${channel}/log`, 'PUT', { enabled });
+
 // -- presets and profiles ---------------------------------------------------
 
 export const listPresets = () => request<ChannelPreset[]>('/api/presets', 'GET');
