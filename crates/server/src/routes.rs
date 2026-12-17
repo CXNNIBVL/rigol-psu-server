@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -18,6 +18,7 @@ use crate::error::ApiError;
 pub struct AppState {
     pub supervisor: Arc<Supervisor>,
     pub store: Arc<psu_core::Store>,
+    pub log: Arc<psu_core::LogControl>,
     #[cfg(feature = "simulation")]
     pub simulation: Option<Arc<crate::simulation::SimRegistry>>,
 }
@@ -37,6 +38,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/devices/{slot}/channels/{channel}/output",
             post(post_output),
+        )
+        .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
+        .route(
+            "/devices/{slot}/channels/{channel}/log/new-file",
+            post(post_new_log_file),
+        )
+        .route("/log", get(get_log_settings).put(put_log_settings))
+        .route("/log/files", get(get_log_files))
+        .route("/log/files/{name}", get(download_log_file))
+        .route(
+            "/devices/{slot}/channels/{channel}/history",
+            get(get_history),
         )
         .route("/stream", get(stream))
         .route("/openapi.json", get(openapi_json))
@@ -86,6 +99,11 @@ pub struct ProtectionBody {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct OutputBody {
     pub on: bool,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct LoggingBody {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -192,6 +210,265 @@ pub async fn post_output(
         .map_err(|e| ApiError::from_command(e).at(&slot, Some(channel.to_string())))?;
 
     Ok(Json(Accepted { ok: true }))
+}
+
+#[utoipa::path(
+    put, path = "/api/devices/{slot}/channels/{channel}/log", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,)),
+    request_body = LoggingBody,
+    responses(
+        (status = 200, body = Accepted),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn put_logging(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Json(body): Json<LoggingBody>,
+) -> Result<Json<Accepted>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    // offline supplies can be switched too, they are logged as gaps
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+
+    state
+        .store
+        .set_logging(&slot, channel, body.enabled)
+        .map_err(crate::profiles::store_error)?;
+    let logged = state
+        .store
+        .logged_channels()
+        .map_err(crate::profiles::store_error)?;
+    state.supervisor.set_logging(&logged);
+    tracing::info!(slot = %slot, channel = %channel, enabled = body.enabled, "CSV logging switched");
+
+    Ok(Json(Accepted { ok: true }))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct NewLogFileBody {
+    /// Optional name, letters, digits and `-`. The UTC start time is always
+    /// part of the file name.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct NewLogFile {
+    /// The file the channel writes to from now on, today's part of it.
+    pub file: String,
+}
+
+#[utoipa::path(
+    post, path = "/api/devices/{slot}/channels/{channel}/log/new-file", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,)),
+    request_body = NewLogFileBody,
+    responses(
+        (status = 200, body = NewLogFile),
+        (status = 400, description = "The name has characters a file name cannot carry",
+            body = ApiError),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn post_new_log_file(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Json(body): Json<NewLogFileBody>,
+) -> Result<Json<NewLogFile>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+    let now = std::time::SystemTime::now();
+    let suffix = psu_core::new_suffix(now, body.label.as_deref())
+        .map_err(|msg| ApiError::bad_request("VALIDATION_FAILED", msg))?;
+
+    state
+        .store
+        .start_log_file(&slot, channel, &suffix)
+        .map_err(crate::profiles::store_error)?;
+    let logged = state
+        .store
+        .logged_channels()
+        .map_err(crate::profiles::store_error)?;
+    state.supervisor.set_logging(&logged);
+
+    let day = psu_core::csvlog::utc_day(now);
+    let file = psu_core::file_name(&slot, channel, &day, Some(&suffix));
+    tracing::info!(slot = %slot, channel = %channel, file = %file, "CSV logging to a new file");
+    Ok(Json(NewLogFile { file }))
+}
+
+/// The CSV log settings, as the UI shows them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogSettings {
+    /// Where the files go. Set in the config file only.
+    pub dir: String,
+    pub interval_secs: f64,
+    /// One measurement poll; faster would only repeat readings.
+    pub min_interval_secs: f64,
+    pub max_interval_secs: f64,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct LogSettingsBody {
+    pub interval_secs: f64,
+}
+
+fn log_settings(log: &psu_core::LogControl) -> LogSettings {
+    LogSettings {
+        dir: log.dir().display().to_string(),
+        interval_secs: log.interval().as_secs_f64(),
+        min_interval_secs: log.min_interval().as_secs_f64(),
+        max_interval_secs: psu_core::csvlog::MAX_INTERVAL.as_secs_f64(),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/log", tag = "bench",
+    responses((status = 200, body = LogSettings)))]
+pub async fn get_log_settings(State(state): State<AppState>) -> Json<LogSettings> {
+    Json(log_settings(&state.log))
+}
+
+#[utoipa::path(
+    put, path = "/api/log", tag = "bench",
+    request_body = LogSettingsBody,
+    responses(
+        (status = 200, body = LogSettings),
+        (status = 400, description = "The interval is out of range", body = ApiError)))]
+pub async fn put_log_settings(
+    State(state): State<AppState>,
+    Json(body): Json<LogSettingsBody>,
+) -> Result<Json<LogSettings>, ApiError> {
+    let interval = state
+        .log
+        .set_interval(body.interval_secs)
+        .map_err(|msg| ApiError::bad_request("VALIDATION_FAILED", msg))?;
+    state
+        .store
+        .set_setting(
+            psu_core::csvlog::INTERVAL_KEY,
+            &interval.as_secs_f64().to_string(),
+        )
+        .map_err(crate::profiles::store_error)?;
+    tracing::info!(
+        interval_secs = interval.as_secs_f64(),
+        "CSV log interval changed"
+    );
+    Ok(Json(log_settings(&state.log)))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct HistoryQuery {
+    /// Unix seconds, the start of the stretch.
+    pub since: f64,
+    /// At most this many points, longer stretches are averaged down. Default
+    /// 2000, at most 20000.
+    pub points: Option<usize>,
+}
+
+#[utoipa::path(
+    get, path = "/api/devices/{slot}/channels/{channel}/history", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,), HistoryQuery),
+    responses(
+        (status = 200, description = "What the CSV log holds for this channel from `since` \
+            until now. Empty when it was not logging.", body = psu_core::History),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn get_history(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<psu_core::History>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+    validate_finite(query.since, "since")?;
+    let points = query.points.unwrap_or(2000).clamp(1, 20_000);
+    let now = std::time::SystemTime::now();
+    // a window starting before the epoch or in the future just reads nothing
+    let since =
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(query.since.clamp(0.0, 1e11));
+
+    let dir = state.log.dir().to_path_buf();
+    // a day of 2 Hz rows is some MB to parse, keep it off the async workers
+    let history = tokio::task::spawn_blocking(move || {
+        psu_core::read_history(&dir, &slot, channel, since, now, points)
+    })
+    .await
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "LOG_READ_FAILED",
+            e.to_string(),
+        )
+    })?
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "LOG_READ_FAILED",
+            e.to_string(),
+        )
+    })?;
+
+    Ok(Json(history))
+}
+
+#[utoipa::path(
+    get, path = "/api/log/files", tag = "bench",
+    responses((status = 200, description = "Every CSV log file, newest day first, \
+        with its rows and time span.", body = Vec<psu_core::LogFile>)))]
+pub async fn get_log_files(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<psu_core::LogFile>>, ApiError> {
+    let log = Arc::clone(&state.log);
+    // counting rows reads files, keep it off the async workers
+    let files = tokio::task::spawn_blocking(move || log.files())
+        .await
+        .map_err(|e| log_error(e.to_string()))?
+        .map_err(|e| log_error(e.to_string()))?;
+    Ok(Json(files))
+}
+
+#[utoipa::path(
+    get, path = "/api/log/files/{name}", tag = "bench",
+    params(("name" = String, Path, description = "As `/api/log/files` lists it")),
+    responses(
+        (status = 200, description = "The CSV file, as a download", content_type = "text/csv"),
+        (status = 404, description = "No such log file", body = ApiError)))]
+pub async fn download_log_file(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    let dir = state.log.dir().to_path_buf();
+    let wanted = name.clone();
+    let bytes = tokio::task::spawn_blocking(move || psu_core::read_file(&dir, &wanted))
+        .await
+        .map_err(|e| log_error(e.to_string()))?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ApiError::not_found(format!("no log file `{name}`")),
+            _ => log_error(e.to_string()),
+        })?;
+    // the name passed parse_file_name, so it is safe inside the header
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/csv; charset=utf-8".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn log_error(message: String) -> ApiError {
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "LOG_READ_FAILED",
+        message,
+    )
 }
 
 /// Full state snapshots, pushed on every publish tick.

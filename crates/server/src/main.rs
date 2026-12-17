@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use dp832::{Transport, UsbTmcTransport};
-use psu_core::{stale_claims, Config, Store, Supervisor};
+use psu_core::{stale_claims, Config, CsvLogger, LogControl, Store, Supervisor};
 use tracing_subscriber::EnvFilter;
 
 use server::routes::{self, AppState};
@@ -106,9 +106,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (supervisor, sim_registry) = start_supervisor(&config, simulated);
     let supervisor = Arc::new(supervisor);
 
+    let log = Arc::new(log_control(&config, &store));
+
     let state = AppState {
         supervisor: Arc::clone(&supervisor),
         store: Arc::clone(&store),
+        log: Arc::clone(&log),
         #[cfg(feature = "simulation")]
         simulation: sim_registry,
     };
@@ -182,6 +185,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    // which channels log is kept in the store, carry it into the state once;
+    // after that the log route updates both
+    match store.logged_channels() {
+        Ok(logged) => supervisor.set_logging(&logged),
+        Err(e) => tracing::warn!(error = %e, "could not read which channels log to CSV"),
+    }
+    spawn_csv_logger(Arc::clone(&log), Arc::clone(&supervisor));
+    spawn_csv_packer(Arc::clone(&log), Arc::clone(&supervisor));
+
     let app = routes::router(state)
         .fallback(routes::fallback)
         .layer(tower_http::trace::TraceLayer::new_for_http());
@@ -202,6 +214,116 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     supervisor.shutdown().await;
 
     Ok(())
+}
+
+/// The log settings: directory from the config, interval as last set in the
+/// UI, 1 s if it never was.
+fn log_control(config: &Config, store: &Store) -> LogControl {
+    let stored = match store.setting(psu_core::csvlog::INTERVAL_KEY) {
+        Ok(v) => v.and_then(|v| v.parse::<f64>().ok()),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the CSV log interval, using 1 s");
+            None
+        }
+    };
+    let secs = stored.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+    LogControl::new(
+        config.log.dir.clone(),
+        config.poll.measurement_interval(),
+        Duration::from_secs_f64(secs),
+    )
+}
+
+/// Write the CSV rows on their own thread: file I/O has no business on the
+/// async workers, and a slow disk must not hold up polling or the UI.
+///
+/// Not joined at shutdown, every row is flushed as it is written.
+fn spawn_csv_logger(log: Arc<LogControl>, supervisor: Arc<Supervisor>) {
+    tracing::info!(
+        dir = %log.dir().display(),
+        interval_secs = log.interval().as_secs_f64(),
+        "CSV logging ready, channels are switched in the UI"
+    );
+    let mut logger = CsvLogger::new(log.dir());
+    std::thread::Builder::new()
+        .name("csv-log".into())
+        .spawn(move || {
+            use std::time::Instant;
+            const NAP: Duration = Duration::from_millis(250);
+
+            let mut last = Instant::now();
+            let mut due = last;
+            let mut failing = false;
+            loop {
+                let now = Instant::now();
+                if now < due {
+                    std::thread::sleep((due - now).min(NAP));
+                    // a shorter interval set in the UI applies at once, not
+                    // only after the old, longer one has run out
+                    due = due.min(last + log.interval());
+                    continue;
+                }
+
+                match logger.record(&supervisor.snapshot(), std::time::SystemTime::now()) {
+                    Ok(()) if failing => {
+                        tracing::info!("CSV logging works again");
+                        failing = false;
+                    }
+                    Ok(()) => {}
+                    // say it once, not every interval
+                    Err(e) if !failing => {
+                        tracing::warn!(error = %e, dir = %logger.dir().display(), "could not write CSV log");
+                        failing = true;
+                    }
+                    Err(_) => {}
+                }
+
+                // fixed cadence from the due time, so a slow write does not
+                // make the rows drift; after a stall start over instead of
+                // catching up with a burst
+                last = due;
+                due = last + log.interval();
+                if due < now {
+                    last = now;
+                    due = now + log.interval();
+                }
+            }
+        })
+        .expect("could not start the CSV log thread");
+}
+
+/// Pack finished CSV files every few minutes, see
+/// [`psu_core::compress_finished`]. A thread of its own: packing a day of
+/// rows takes a moment, and the logger must not skip a row for it.
+fn spawn_csv_packer(log: Arc<LogControl>, supervisor: Arc<Supervisor>) {
+    std::thread::Builder::new()
+        .name("csv-pack".into())
+        .spawn(move || loop {
+            let now = std::time::SystemTime::now();
+            let day = psu_core::csvlog::utc_day(now);
+            // what the logger writes to right now must not be touched
+            let active: Vec<String> = supervisor
+                .snapshot()
+                .devices
+                .iter()
+                .flat_map(|d| {
+                    d.channels
+                        .iter()
+                        .filter(|c| c.logging)
+                        .map(|c| psu_core::file_name(&d.slot, c.id, &day, c.log_suffix.as_deref()))
+                })
+                .collect();
+            match psu_core::compress_finished(log.dir(), &active, &day, Duration::from_secs(60)) {
+                Ok(packed) => {
+                    for name in packed {
+                        tracing::info!(file = %name, "packed a finished CSV log");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "could not pack CSV logs"),
+            }
+            std::thread::sleep(Duration::from_secs(300));
+        })
+        .expect("could not start the CSV packing thread");
 }
 
 #[cfg(feature = "simulation")]

@@ -266,7 +266,7 @@ fn store_status(e: &StoreError) -> StatusCode {
     }
 }
 
-fn store_error(e: StoreError) -> ApiError {
+pub(crate) fn store_error(e: StoreError) -> ApiError {
     ApiError::new(store_status(&e), e.code(), e.to_string())
 }
 

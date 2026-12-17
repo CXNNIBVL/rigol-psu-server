@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use crate::actor::{self, CommandError, SupplyHandle};
 use crate::config::{Config, SupplyConfig};
 use crate::model::{ChannelView, DeviceStatus, DeviceView, OfflineCode, SystemState};
-use crate::store::Claim;
+use crate::store::{Claim, LoggedChannel};
 
 pub struct Supervisor {
     handles: BTreeMap<String, SupplyHandle>,
@@ -110,6 +110,22 @@ impl Supervisor {
                     .iter()
                     .find(|c| c.slot == device.slot && c.channel == channel.id)
                     .cloned();
+            }
+        }
+    }
+
+    /// Replace which channels are marked for CSV logging, and their files.
+    /// Like claims, the store owns this and the supervisor only carries it
+    /// into the state.
+    pub fn set_logging(&self, logged: &[LoggedChannel]) {
+        let mut state = self.state.write().unwrap();
+        for device in &mut state.devices {
+            for channel in &mut device.channels {
+                let found = logged
+                    .iter()
+                    .find(|l| l.slot == device.slot && l.channel == channel.id);
+                channel.logging = found.is_some();
+                channel.log_suffix = found.and_then(|l| l.suffix.clone());
             }
         }
     }

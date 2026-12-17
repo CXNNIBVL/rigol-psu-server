@@ -12,14 +12,17 @@
 
 use psu_core::{
     ChannelPreset, ChannelView, Claim, ClampViolation, DeviceProfile, DeviceStatus, DeviceView,
-    Limits, NewChannelPreset, NewDeviceProfile, NewProfileBinding, OfflineCode, ProfileBinding,
-    SystemState,
+    History, Limits, LogFile, NewChannelPreset, NewDeviceProfile, NewProfileBinding, OfflineCode,
+    ProfileBinding, SystemState,
 };
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use crate::error::ApiError;
-use crate::routes::{Accepted, OutputBody, ProtectionBody, SetpointBody};
+use crate::routes::{
+    Accepted, LogSettings, LogSettingsBody, LoggingBody, NewLogFile, NewLogFileBody, OutputBody,
+    ProtectionBody, SetpointBody,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -38,6 +41,13 @@ use crate::routes::{Accepted, OutputBody, ProtectionBody, SetpointBody};
         crate::routes::put_setpoint,
         crate::routes::put_protection,
         crate::routes::post_output,
+        crate::routes::put_logging,
+        crate::routes::post_new_log_file,
+        crate::routes::get_log_settings,
+        crate::routes::put_log_settings,
+        crate::routes::get_history,
+        crate::routes::get_log_files,
+        crate::routes::download_log_file,
         crate::profiles::list_presets,
         crate::profiles::get_preset,
         crate::profiles::create_preset,
@@ -56,8 +66,9 @@ use crate::routes::{Accepted, OutputBody, ProtectionBody, SetpointBody};
     components(schemas(
         SystemState, DeviceView, DeviceStatus, ChannelView, Limits, OfflineCode,
         ClampViolation, ChannelPreset, NewChannelPreset, DeviceProfile, NewDeviceProfile,
-        ProfileBinding, NewProfileBinding, Claim,
-        SetpointBody, ProtectionBody, OutputBody, Accepted, ApiError,
+        ProfileBinding, NewProfileBinding, Claim, History, LogFile,
+        SetpointBody, ProtectionBody, OutputBody, LoggingBody, LogSettings, LogSettingsBody, NewLogFile, NewLogFileBody,
+        Accepted, ApiError,
     )),
     modifiers(&NoteOnAccess),
     tags(

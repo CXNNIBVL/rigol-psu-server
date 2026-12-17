@@ -69,6 +69,11 @@ fn harness() -> Harness {
     let state = AppState {
         supervisor: Arc::clone(&supervisor),
         store: Arc::new(psu_core::Store::in_memory().unwrap()),
+        log: Arc::new(psu_core::LogControl::new(
+            "/nonexistent/log",
+            config.poll.measurement_interval(),
+            std::time::Duration::from_secs(1),
+        )),
         #[cfg(feature = "simulation")]
         simulation: None,
     };
@@ -366,4 +371,216 @@ mod openapi {
 
         h.supervisor.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn logging_is_switched_per_channel_and_published() {
+    let h = harness();
+    let logging = |state: &psu_core::SystemState, ch: dp832::ChannelId| {
+        state.device("psu1").unwrap().channel(ch).unwrap().logging
+    };
+    assert!(!logging(&h.supervisor.snapshot(), dp832::ChannelId::Ch1));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put(
+            "/api/devices/psu1/channels/CH1/log",
+            serde_json::json!({ "enabled": true }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let state = h.supervisor.snapshot();
+    assert!(logging(&state, dp832::ChannelId::Ch1));
+    assert!(!logging(&state, dp832::ChannelId::Ch2));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put(
+            "/api/devices/psu1/channels/CH1/log",
+            serde_json::json!({ "enabled": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!logging(&h.supervisor.snapshot(), dp832::ChannelId::Ch1));
+
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn logging_an_unknown_slot_or_channel_is_a_404() {
+    let h = harness();
+    for uri in [
+        "/api/devices/nope/channels/CH1/log",
+        "/api/devices/psu1/channels/CH9/log",
+    ] {
+        let response = h
+            .router
+            .clone()
+            .oneshot(put(uri, serde_json::json!({ "enabled": true })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_log_interval_is_set_within_the_poll_rate_and_an_hour() {
+    let h = harness();
+    let get = || {
+        Request::builder()
+            .uri("/api/log")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let json = body_json(h.router.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(json["interval_secs"], 1.0);
+    // the test config polls at 50 Hz
+    assert_eq!(json["min_interval_secs"], 0.02);
+    assert_eq!(json["max_interval_secs"], 3600.0);
+    assert_eq!(json["dir"], "/nonexistent/log");
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put("/api/log", serde_json::json!({ "interval_secs": 5.0 })))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["interval_secs"], 5.0);
+
+    for bad in [0.0, 0.01, -1.0, 3601.0] {
+        let response = h
+            .router
+            .clone()
+            .oneshot(put("/api/log", serde_json::json!({ "interval_secs": bad })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let json = body_json(h.router.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(
+        json["interval_secs"], 5.0,
+        "a refused value changes nothing"
+    );
+
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn history_of_a_channel_that_never_logged_is_empty_not_an_error() {
+    let h = harness();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/devices/psu1/channels/CH1/history?since=0"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["t"], serde_json::json!([]));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/devices/nope/channels/CH1/history?since=0"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn log_files_are_listed_and_only_log_files_can_be_downloaded() {
+    let h = harness();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
+
+    // the harness logs to a directory that does not exist: nothing logged yet
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/log/files"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await, serde_json::json!([]));
+
+    for uri in [
+        "/api/log/files/psu1_CH1_2026-12-17.csv",
+        "/api/log/files/..%2Fdata.db",
+        "/api/log/files/data.db",
+    ] {
+        let response = h.router.clone().oneshot(get(uri)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_log_file_switches_logging_on_and_refuses_odd_names() {
+    let h = harness();
+    let new_file = |label: Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/devices/psu1/channels/CH2/log/new-file")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "label": label }).to_string(),
+            ))
+            .unwrap()
+    };
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file("ttc-test".into()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body_json(response).await["file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        file.starts_with("psu1_CH2_") && file.ends_with("_ttc-test.csv"),
+        "{file}"
+    );
+    assert!(
+        psu_core::parse_file_name(&file).is_some(),
+        "the name it hands out is valid"
+    );
+
+    let state = h.supervisor.snapshot();
+    let ch = state
+        .device("psu1")
+        .unwrap()
+        .channel(dp832::ChannelId::Ch2)
+        .unwrap();
+    assert!(ch.logging);
+    assert!(ch.log_suffix.as_deref().unwrap().ends_with("_ttc-test"));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file("a/b".into()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file(Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    h.supervisor.shutdown().await;
 }

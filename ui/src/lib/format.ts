@@ -248,3 +248,49 @@ export function isWritable(device: DeviceView, channel: ChannelView): boolean {
 export function canEnergise(device: DeviceView, channel: ChannelView): boolean {
   return isWritable(device, channel) && device.state !== 'quarantined';
 }
+
+/** `5.2 MB`, `830 kB`, `12 B`. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1e6) return `${Math.round(bytes / 1000)} kB`;
+  return `${(bytes / 1e6).toFixed(1)} MB`;
+}
+
+/** `3 h 12 min`, `45 min`, `20 s`. */
+export function span(secs: number): string {
+  if (secs < 60) return `${Math.round(secs)} s`;
+  const min = Math.round(secs / 60);
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+
+/** Local 24 h clock, `14:05`. */
+export function clockTime(unix: number): string {
+  const d = new Date(unix * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * `started 15:30:05 · ttc-test` for a file of day `2026-12-17` with suffix
+ * `143005_ttc-test`: the start in local time, like the other times on the
+ * page; the file name itself keeps UTC, like its day.
+ */
+export function suffixLabel(day: string, suffix: string): string {
+  const [time = '', ...rest] = suffix.split('_');
+  const start = Date.parse(
+    `${day}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}Z`,
+  );
+  const clock = Number.isNaN(start)
+    ? time
+    : new Date(start).toLocaleTimeString('en-GB', { hour12: false });
+  return rest.length ? `started ${clock} · ${rest.join('_')}` : `started ${clock}`;
+}
+
+/** What the UI lets through as a file name: letters, digits, `-`. */
+export function cleanLabel(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9-]/g, '')
+    .slice(0, 40);
+}

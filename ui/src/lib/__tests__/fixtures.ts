@@ -10,6 +10,8 @@ export function channel(over: Partial<ChannelView> = {}): ChannelView {
     output_on: true,
     claimed_by: null,
     violation: null,
+    logging: false,
+    log_suffix: null,
     ...over,
   };
 }

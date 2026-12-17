@@ -105,6 +105,12 @@ pub struct ChannelView {
     /// must not end someone's experiment — but writes are refused until a human
     /// resolves it.
     pub violation: Option<ClampViolation>,
+    /// Whether this channel is being written to CSV. Switched from the UI and
+    /// kept in the store, so it survives a restart.
+    pub logging: bool,
+    /// While logging to a file of its own ("New file"), the part of the file
+    /// name after the day, e.g. `143005_ttc-test`. `None` is the plain day file.
+    pub log_suffix: Option<String>,
 }
 
 impl ChannelView {
@@ -118,6 +124,8 @@ impl ChannelView {
             output_on: None,
             claimed_by: None,
             violation: None,
+            logging: false,
+            log_suffix: None,
         }
     }
 

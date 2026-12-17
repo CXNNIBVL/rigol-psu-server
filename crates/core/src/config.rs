@@ -59,6 +59,9 @@ pub struct Config {
     #[serde(default)]
     pub lock: LockConfig,
 
+    #[serde(default)]
+    pub log: LogConfig,
+
     #[serde(rename = "psu")]
     pub supplies: Vec<SupplyConfig>,
 }
@@ -111,6 +114,33 @@ impl Default for LockConfig {
 impl LockConfig {
     pub fn idle_timeout(&self) -> Duration {
         Duration::from_secs(self.idle_timeout_secs)
+    }
+}
+
+/// Where channels switched to logging in the UI are written to CSV. Which
+/// channels and how often is set in the UI and kept in the store.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogConfig {
+    /// One file per channel and UTC day lands here. Must be writable by the
+    /// service, which under the shipped unit means somewhere below
+    /// `/var/lib/rigol-psu`. Not settable from the UI on purpose: the API has
+    /// no authentication, and a path is something it should not choose.
+    #[serde(default = "LogConfig::default_dir")]
+    pub dir: PathBuf,
+}
+
+impl LogConfig {
+    fn default_dir() -> PathBuf {
+        PathBuf::from("/var/lib/rigol-psu/log")
+    }
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            dir: Self::default_dir(),
+        }
     }
 }
 

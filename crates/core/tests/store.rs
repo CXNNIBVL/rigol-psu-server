@@ -341,3 +341,68 @@ fn ignores_a_low_trip_point_that_is_switched_off() {
     p.ovp_enabled = false;
     assert!(s.create_preset(&p).is_ok());
 }
+
+#[test]
+fn logging_is_switched_per_channel_and_survives_a_reopen() {
+    use dp832::ChannelId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+
+    let s = Store::open(&path).unwrap();
+    assert!(s.logged_channels().unwrap().is_empty());
+    s.set_logging("psu1", ChannelId::Ch1, true).unwrap();
+    s.set_logging("psu1", ChannelId::Ch1, true).unwrap();
+    s.set_logging("psu2", ChannelId::Ch3, true).unwrap();
+    s.set_logging("psu2", ChannelId::Ch2, false).unwrap();
+    drop(s);
+
+    let s = Store::open(&path).unwrap();
+    let pairs = |s: &Store| -> Vec<_> {
+        s.logged_channels()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.slot, l.channel, l.suffix))
+            .collect()
+    };
+    assert_eq!(
+        pairs(&s),
+        [
+            ("psu1".to_string(), ChannelId::Ch1, None),
+            ("psu2".to_string(), ChannelId::Ch3, None)
+        ]
+    );
+    s.set_logging("psu1", ChannelId::Ch1, false).unwrap();
+    assert_eq!(s.logged_channels().unwrap().len(), 1);
+
+    // a new file switches logging on; "on" again keeps it, "off" forgets it
+    s.start_log_file("psu1", ChannelId::Ch2, "120000_run")
+        .unwrap();
+    s.set_logging("psu1", ChannelId::Ch2, true).unwrap();
+    assert!(pairs(&s).contains(&(
+        "psu1".to_string(),
+        ChannelId::Ch2,
+        Some("120000_run".to_string())
+    )));
+    s.set_logging("psu1", ChannelId::Ch2, false).unwrap();
+    s.set_logging("psu1", ChannelId::Ch2, true).unwrap();
+    assert!(pairs(&s).contains(&("psu1".to_string(), ChannelId::Ch2, None)));
+}
+
+#[test]
+fn settings_are_kept_across_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.setting("log.interval_secs").unwrap(), None);
+    s.set_setting("log.interval_secs", "2").unwrap();
+    s.set_setting("log.interval_secs", "0.5").unwrap();
+    drop(s);
+
+    let s = Store::open(&path).unwrap();
+    assert_eq!(
+        s.setting("log.interval_secs").unwrap().as_deref(),
+        Some("0.5")
+    );
+}

@@ -27,6 +27,15 @@ const MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../../../migrations/003_channel_claims.sql"),
     ),
+    (
+        4,
+        include_str!("../../../migrations/004_channel_logging.sql"),
+    ),
+    (5, include_str!("../../../migrations/005_settings.sql")),
+    (
+        6,
+        include_str!("../../../migrations/006_log_file_suffix.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -667,5 +676,109 @@ fn duplicate_or(e: rusqlite::Error, kind: &'static str, name: &str) -> StoreErro
             }
         }
         _ => StoreError::Sql(e),
+    }
+}
+
+impl Store {
+    // -- CSV logging --------------------------------------------------------
+
+    /// Switch CSV logging of one channel on or off. Idempotent both ways;
+    /// switching on keeps the file a channel already logs to, switching off
+    /// forgets it, so the next "on" is the plain day file again.
+    pub fn set_logging(&self, slot: &str, channel: ChannelId, on: bool) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        if on {
+            conn.execute(
+                "INSERT OR IGNORE INTO channel_logging (slot, channel) VALUES (?1, ?2)",
+                params![slot, channel.as_scpi()],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM channel_logging WHERE slot = ?1 AND channel = ?2",
+                params![slot, channel.as_scpi()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Log the channel to a file of its own from now on, see
+    /// [`crate::csvlog::file_name`]. Switches logging on if it was off.
+    pub fn start_log_file(
+        &self,
+        slot: &str,
+        channel: ChannelId,
+        suffix: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO channel_logging (slot, channel, file_suffix) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (slot, channel) DO UPDATE SET file_suffix = excluded.file_suffix",
+            params![slot, channel.as_scpi(), suffix],
+        )?;
+        Ok(())
+    }
+
+    /// Every channel with CSV logging switched on.
+    pub fn logged_channels(&self) -> Result<Vec<LoggedChannel>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT slot, channel, file_suffix FROM channel_logging ORDER BY slot, channel",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(slot, text, suffix)| {
+                let channel = text
+                    .parse()
+                    .map_err(|_| StoreError::BadChannel(text.clone()))?;
+                Ok(LoggedChannel {
+                    slot,
+                    channel,
+                    suffix,
+                })
+            })
+            .collect()
+    }
+}
+
+/// A channel with CSV logging on, and which file it logs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedChannel {
+    pub slot: String,
+    pub channel: ChannelId,
+    /// `None` for the plain day file.
+    pub suffix: Option<String>,
+}
+
+impl Store {
+    // -- settings -----------------------------------------------------------
+
+    /// A setting changed from the UI, `None` if it was never set.
+    pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 }

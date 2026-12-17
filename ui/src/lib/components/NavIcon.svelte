@@ -8,7 +8,7 @@
    * panel, a chip, sliders. Two similar glyphs a couple of rows apart read as
    * the same icon at a glance, which is worse than having none.
    */
-  let { name }: { name: 'bench' | 'profiles' | 'presets' } = $props();
+  let { name }: { name: 'bench' | 'plot' | 'profiles' | 'presets' } = $props();
 </script>
 
 <svg
@@ -28,6 +28,10 @@
     <circle cx="8" cy="15" r="1.2" />
     <circle cx="12" cy="15" r="1.2" />
     <circle cx="16" cy="15" r="1.2" />
+  {:else if name === 'plot'}
+    <!-- A trace over axes: readings over time. -->
+    <path d="M4 4v16h16" />
+    <path d="M7 15l3.5-4 3 2.5L19 7" />
   {:else if name === 'profiles'}
     <!-- A chip with pins: the device a profile describes and powers. -->
     <rect x="7" y="7" width="10" height="10" rx="1.5" />

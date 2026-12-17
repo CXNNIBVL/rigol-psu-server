@@ -8,6 +8,8 @@
   import BenchView from './lib/components/BenchView.svelte';
   import ProfilesPanel from './lib/components/ProfilesPanel.svelte';
   import PresetsPanel from './lib/components/PresetsPanel.svelte';
+  import LogSettingsPanel from './lib/components/LogSettingsPanel.svelte';
+  import PlotPanel from './lib/components/PlotPanel.svelte';
   import NavIcon from './lib/components/NavIcon.svelte';
 
   const bench = new Bench();
@@ -18,6 +20,7 @@
 
   const TABS: Array<{ id: Section; label: string }> = [
     { id: 'bench', label: 'Bench' },
+    { id: 'plot', label: 'Plot' },
     { id: 'profiles', label: 'Profiles' },
     { id: 'presets', label: 'Settings' },
   ];
@@ -104,7 +107,10 @@
       <p class="opacity-60">Loading…</p>
     {:else if tab === 'profiles'}
       <ProfilesPanel {devices} />
+    {:else if tab === 'plot'}
+      <PlotPanel {devices} recorder={bench.recorder} />
     {:else if tab === 'presets'}
+      <LogSettingsPanel {devices} />
       <PresetsPanel />
     {:else if bench.snapshot}
       <BenchView {devices} connected={bench.connection === 'open'} />

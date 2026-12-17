@@ -5,9 +5,12 @@ import type {
   ChannelId,
   ChannelPreset,
   DeviceProfile,
+  LogFile,
+  LogSettings,
   Protection,
   Setpoint,
 } from './types';
+import type { History } from './history';
 
 export class ApiFailure extends Error {
   constructor(readonly detail: ApiError) {
@@ -49,6 +52,31 @@ export const setProtection = (slot: string, channel: ChannelId, p: Protection) =
 
 export const setOutput = (slot: string, channel: ChannelId, on: boolean) =>
   send(`/api/devices/${slot}/channels/${channel}/output`, 'POST', { on });
+
+export const setLogging = (slot: string, channel: ChannelId, enabled: boolean) =>
+  send(`/api/devices/${slot}/channels/${channel}/log`, 'PUT', { enabled });
+
+export const getLogSettings = () => request<LogSettings>('/api/log', 'GET');
+
+/** Log the channel to a file of its own from now on; switches logging on. */
+export const newLogFile = (slot: string, channel: ChannelId, label: string | null) =>
+  request<{ file: string }>(`/api/devices/${slot}/channels/${channel}/log/new-file`, 'POST', {
+    label,
+  });
+
+export const listLogFiles = () => request<LogFile[]>('/api/log/files', 'GET');
+
+/** A plain link target, the browser does the download. */
+export const logFileUrl = (name: string) => `/api/log/files/${encodeURIComponent(name)}`;
+
+export const setLogInterval = (interval_secs: number) =>
+  request<LogSettings>('/api/log', 'PUT', { interval_secs });
+
+export const getHistory = (slot: string, channel: ChannelId, since: number, points: number) =>
+  request<History>(
+    `/api/devices/${slot}/channels/${channel}/history?since=${since}&points=${points}`,
+    'GET',
+  );
 
 // -- presets and profiles ---------------------------------------------------
 

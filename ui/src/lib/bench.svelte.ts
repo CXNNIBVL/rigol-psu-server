@@ -10,6 +10,7 @@
  * have changed. Everything becomes Unknown, which is the truth.
  */
 
+import { LiveRecorder } from './history';
 import type { SystemState } from './types';
 
 export type Connection = 'connecting' | 'open' | 'closed';
@@ -17,6 +18,8 @@ export type Connection = 'connecting' | 'open' | 'closed';
 export class Bench {
   snapshot = $state<SystemState | null>(null);
   connection = $state<Connection>('connecting');
+  /** Every frame's readings, for the plot. Not reactive on purpose. */
+  readonly recorder = new LiveRecorder();
 
   #socket: WebSocket | null = null;
   #retry = 0;
@@ -54,7 +57,9 @@ export class Bench {
 
     socket.onmessage = (event) => {
       try {
-        this.snapshot = JSON.parse(event.data as string) as SystemState;
+        const snapshot = JSON.parse(event.data as string) as SystemState;
+        this.recorder.push(snapshot, Date.now() / 1000);
+        this.snapshot = snapshot;
       } catch {
         // A frame we cannot parse is a bug worth seeing, but it must not take
         // down the connection that is otherwise healthy.

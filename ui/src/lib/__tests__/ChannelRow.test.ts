@@ -357,4 +357,44 @@ describe('ChannelRow', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('reports CSV logging as the toggle\'s pressed state', () => {
+    const { unmount } = render(ChannelRow, { device: device(), channel: channel() });
+    expect(screen.getByRole('button', { name: 'CH1 CSV logging' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    unmount();
+
+    render(ChannelRow, { device: device(), channel: channel({ logging: true }) });
+    expect(screen.getByRole('button', { name: 'CH1 CSV logging' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('switches CSV logging to the opposite of what the server reports', async () => {
+    const calls: [string, unknown][] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push([url, JSON.parse(String(init?.body))]);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response;
+      }),
+    );
+
+    render(ChannelRow, { device: device(), channel: channel({ logging: true }) });
+    await userEvent.click(screen.getByRole('button', { name: 'CH1 CSV logging' }));
+
+    expect(calls).toEqual([['/api/devices/psu1/channels/CH1/log', { enabled: false }]]);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the logging toggle on an offline supply, where it records the gap', () => {
+    render(ChannelRow, {
+      device: device({ state: 'offline', code: 'timeout', message: 'x' } as never),
+      channel: unknownChannel(),
+    });
+    expect(screen.getByRole('button', { name: 'CH1 CSV logging' })).toBeEnabled();
+  });
 });

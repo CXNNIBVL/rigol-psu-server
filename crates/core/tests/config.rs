@@ -187,3 +187,19 @@ fn rejects_a_zero_poll_rate() {
 fn rejects_a_config_with_no_supplies() {
     assert!(parse("bind = \"127.0.0.1:8080\"\n").is_err());
 }
+
+#[test]
+fn applies_documented_log_defaults() {
+    let config = parse(VALID).unwrap();
+    assert_eq!(
+        config.log.dir,
+        std::path::Path::new("/var/lib/rigol-psu/log")
+    );
+}
+
+#[test]
+fn the_log_interval_is_no_config_setting() {
+    // set in the UI and kept in the store, a stale copy here would only confuse
+    let text = VALID.replacen("\n[[psu]]", "\n[log]\ninterval_secs = 1.0\n\n[[psu]]", 1);
+    assert!(parse(&text).is_err());
+}

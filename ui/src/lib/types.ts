@@ -60,6 +60,13 @@ export interface ChannelView {
    */
   claimed_by: Claim | null;
   violation: ClampViolation | null;
+  /** Whether the server writes this channel's V/I/P to CSV. */
+  logging: boolean;
+  /**
+   * While logging to a file of its own ("New file"), the part of the file name
+   * after the day, `HHMMSS` or `HHMMSS_<name>` (UTC). Null is the day file.
+   */
+  log_suffix: string | null;
 }
 
 export type OfflineCode =
@@ -139,4 +146,31 @@ export interface DeviceProfile {
   description: string;
   /** In power-up order. */
   bindings: ProfileBinding[];
+}
+
+/** CSV log settings. The directory comes from the config file and is read only. */
+export interface LogSettings {
+  dir: string;
+  interval_secs: number;
+  min_interval_secs: number;
+  max_interval_secs: number;
+}
+
+/** One CSV log file, as `GET /api/log/files` lists it. */
+export interface LogFile {
+  name: string;
+  slot: string;
+  channel: ChannelId;
+  /** YYYY-MM-DD, UTC. */
+  day: string;
+  /** `HHMMSS` or `HHMMSS_<name>` for a file started with "New file". */
+  suffix: string | null;
+  /** On disk, packed for a compressed file. */
+  size_bytes: number;
+  /** Lies on disk as `.csv.gz`; downloads come unpacked all the same. */
+  compressed: boolean;
+  rows: number;
+  /** Unix seconds, null for an empty file. */
+  first: number | null;
+  last: number | null;
 }
