@@ -73,7 +73,7 @@ export class LiveRecorder {
 /** Drop everything before `since`, in place. */
 function trimBefore(s: Series, since: number): void {
   let n = 0;
-  while (n < s.t.length && s.t[n] < since) n++;
+  while (n < s.t.length && s.t[n]! < since) n++;
   if (n === 0) return;
   // trim in batches, splicing on every frame would be quadratic
   if (n < 512 && n < s.t.length / 4) return;
@@ -86,7 +86,7 @@ function trimBefore(s: Series, since: number): void {
 /** The part of `s` from `since` on, as a copy. */
 export function from(s: Series, since: number): Series {
   let i = 0;
-  while (i < s.t.length && s.t[i] < since) i++;
+  while (i < s.t.length && s.t[i]! < since) i++;
   return {
     t: s.t.slice(i),
     volt: s.volt.slice(i),
@@ -100,15 +100,15 @@ export function from(s: Series, since: number): Series {
  * `since` on. Either may be empty.
  */
 export function merge(log: Series, live: Series, since: number): Series {
-  const liveFrom = live.t.length ? live.t[0] : Infinity;
+  const liveFrom = live.t[0] ?? Infinity;
   const out = emptySeries();
   for (const s of [log, live]) {
     for (let i = 0; i < s.t.length; i++) {
-      const t = s.t[i];
+      const t = s.t[i]!;
       if (t < since) continue;
       if (s === log && t >= liveFrom) break;
       out.t.push(t);
-      for (const q of QUANTITIES) out[q].push(s[q][i]);
+      for (const q of QUANTITIES) out[q].push(s[q][i] ?? null);
     }
   }
   return withGaps(out);
@@ -122,18 +122,19 @@ export function merge(log: Series, live: Series, since: number): Series {
  */
 export function withGaps(s: Series): Series {
   if (s.t.length < 3) return s;
-  const steps = s.t.slice(1).map((t, i) => t - s.t[i]).sort((a, b) => a - b);
-  const typical = steps[Math.floor(steps.length / 2)];
+  const steps = s.t.slice(1).map((t, i) => t - s.t[i]!).sort((a, b) => a - b);
+  const typical = steps[Math.floor(steps.length / 2)]!;
   const limit = Math.max(5, 3 * typical);
 
   const out = emptySeries();
   for (let i = 0; i < s.t.length; i++) {
-    if (i > 0 && s.t[i] - s.t[i - 1] > limit) {
-      out.t.push((s.t[i] + s.t[i - 1]) / 2);
+    const t = s.t[i]!;
+    if (i > 0 && t - s.t[i - 1]! > limit) {
+      out.t.push((t + s.t[i - 1]!) / 2);
       for (const q of QUANTITIES) out[q].push(null);
     }
-    out.t.push(s.t[i]);
-    for (const q of QUANTITIES) out[q].push(s[q][i]);
+    out.t.push(t);
+    for (const q of QUANTITIES) out[q].push(s[q][i] ?? null);
   }
   return out;
 }
