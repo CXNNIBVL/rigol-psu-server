@@ -152,7 +152,7 @@ describe('LogSettingsPanel', () => {
       'psu1_CH1_<day>_143005_run.csv',
     );
     expect(await screen.findByTestId('log-file-psu1_CH1_2026-12-17_143005_run.csv')).toHaveTextContent(
-      'New file 14:30:05 UTC · run',
+      new RegExp(`started ${new Date(Date.UTC(2026, 11, 17, 14, 30, 5)).toLocaleTimeString('en-GB', { hour12: false })} · run`),
     );
   });
 });

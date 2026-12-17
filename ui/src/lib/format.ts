@@ -271,13 +271,19 @@ export function clockTime(unix: number): string {
 }
 
 /**
- * `14:30:05 UTC · ttc-test` for a file suffix `143005_ttc-test`, what a file
- * started with "New file" says about itself.
+ * `started 15:30:05 · ttc-test` for a file of day `2026-12-17` with suffix
+ * `143005_ttc-test`: the start in local time, like the other times on the
+ * page; the file name itself keeps UTC, like its day.
  */
-export function suffixLabel(suffix: string): string {
+export function suffixLabel(day: string, suffix: string): string {
   const [time = '', ...rest] = suffix.split('_');
-  const clock = `${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)} UTC`;
-  return rest.length ? `${clock} · ${rest.join('_')}` : clock;
+  const start = Date.parse(
+    `${day}T${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)}Z`,
+  );
+  const clock = Number.isNaN(start)
+    ? time
+    : new Date(start).toLocaleTimeString('en-GB', { hour12: false });
+  return rest.length ? `started ${clock} · ${rest.join('_')}` : `started ${clock}`;
 }
 
 /** What the UI lets through as a file name: letters, digits, `-`. */

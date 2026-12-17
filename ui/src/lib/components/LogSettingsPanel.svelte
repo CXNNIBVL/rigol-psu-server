@@ -114,7 +114,9 @@
     <h2 class="h3">CSV logging</h2>
     <p class="text-sm opacity-70">
       Voltage, current and power of the channels switched to "Log" on the bench,
-      one file per channel and UTC day on the server.
+      one file per channel and UTC day on the server. "New file" starts a file of
+      its own for a channel, named after its start (UTC) and an optional name;
+      switching "Log" off and on goes back to the day file.
     </p>
   </div>
 
@@ -261,7 +263,7 @@
                   <td class="whitespace-nowrap">
                     {labelOf(f)}
                     {#if f.suffix}
-                      <span class="block text-xs opacity-60">New file {suffixLabel(f.suffix)}</span>
+                      <span class="block text-xs opacity-60">{suffixLabel(f.day, f.suffix)}</span>
                     {/if}
                   </td>
                   <td class="whitespace-nowrap tabular-nums">{f.day}</td>
