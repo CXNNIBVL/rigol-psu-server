@@ -12,7 +12,7 @@
 
 use psu_core::{
     ChannelPreset, ChannelView, Claim, ClampViolation, DeviceProfile, DeviceStatus, DeviceView,
-    History, Limits, NewChannelPreset, NewDeviceProfile, NewProfileBinding, OfflineCode,
+    History, Limits, LogFile, NewChannelPreset, NewDeviceProfile, NewProfileBinding, OfflineCode,
     ProfileBinding, SystemState,
 };
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
@@ -44,6 +44,8 @@ use crate::routes::{
         crate::routes::get_log_settings,
         crate::routes::put_log_settings,
         crate::routes::get_history,
+        crate::routes::get_log_files,
+        crate::routes::download_log_file,
         crate::profiles::list_presets,
         crate::profiles::get_preset,
         crate::profiles::create_preset,
@@ -62,7 +64,7 @@ use crate::routes::{
     components(schemas(
         SystemState, DeviceView, DeviceStatus, ChannelView, Limits, OfflineCode,
         ClampViolation, ChannelPreset, NewChannelPreset, DeviceProfile, NewDeviceProfile,
-        ProfileBinding, NewProfileBinding, Claim, History,
+        ProfileBinding, NewProfileBinding, Claim, History, LogFile,
         SetpointBody, ProtectionBody, OutputBody, LoggingBody, LogSettings, LogSettingsBody, Accepted, ApiError,
     )),
     modifiers(&NoteOnAccess),

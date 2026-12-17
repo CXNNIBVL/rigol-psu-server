@@ -6,7 +6,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use dp832::{ChannelId, Measurement};
 use psu_core::{
-    read_history, Config, CsvLogger, DeviceStatus, OfflineCode, Supervisor, SystemState,
+    parse_file_name, read_file, read_history, Config, CsvLogger, DeviceStatus, FileIndex,
+    OfflineCode, Supervisor, SystemState,
 };
 
 const CONFIG: &str = r#"
@@ -237,4 +238,66 @@ fn history_spans_day_files_keeps_gaps_and_thins_by_averaging() {
         none.t.is_empty(),
         "a channel that never logged is just empty"
     );
+}
+
+#[test]
+fn only_log_file_names_are_accepted() {
+    assert_eq!(
+        parse_file_name("psu1_CH1_2026-12-17.csv"),
+        Some(("psu1".into(), ChannelId::Ch1, "2026-12-17".into()))
+    );
+    assert_eq!(
+        parse_file_name("bench_left_CH3_2026-01-02.csv").map(|p| p.0),
+        Some("bench_left".into())
+    );
+    for bad in [
+        "../data.db",
+        "psu1_CH1_2026-12-17.csv/../../x",
+        "../psu1_CH1_2026-12-17.csv",
+        "psu1_CH4_2026-12-17.csv",
+        "psu1_ch1_2026-12-17.csv",
+        "psu1_CH1_2026-12-1.csv",
+        "psu1_CH1_2026-12-17.txt",
+        "_CH1_2026-12-17.csv",
+        "data.db",
+    ] {
+        assert_eq!(parse_file_name(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn lists_log_files_newest_day_first_with_rows_and_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = FileIndex::default();
+    assert!(index.list(&dir.path().join("missing")).unwrap().is_empty());
+
+    let mut logger = logger(dir.path());
+    let mut s = state();
+    online(&mut s, 5.0, 1.0);
+    let t = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 10);
+    for i in 0..3 {
+        logger.record(&s, t + Duration::from_secs(i)).unwrap();
+    }
+    std::fs::write(dir.path().join("psu1_CH1_2026-12-16.csv"), "time_utc\n").unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+
+    let files = index.list(dir.path()).unwrap();
+    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["psu1_CH1_2026-12-17.csv", "psu1_CH1_2026-12-16.csv"]
+    );
+    let today = &files[0];
+    assert_eq!(today.rows, 3);
+    assert_eq!(today.last.unwrap() - today.first.unwrap(), 2.0);
+    assert_eq!(files[1].rows, 0, "a header alone is no data");
+    assert_eq!(files[1].first, None);
+
+    // a file that grew is counted again, not served from what was remembered
+    logger.record(&s, t + Duration::from_secs(3)).unwrap();
+    assert_eq!(index.list(dir.path()).unwrap()[0].rows, 4);
+
+    assert!(read_file(dir.path(), "notes.txt").is_err());
+    assert!(read_file(dir.path(), "../psu1_CH1_2026-12-17.csv").is_err());
+    assert!(read_file(dir.path(), "psu1_CH1_2026-12-17.csv").is_ok());
 }

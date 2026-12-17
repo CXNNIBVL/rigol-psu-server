@@ -5,6 +5,7 @@ import type {
   ChannelId,
   ChannelPreset,
   DeviceProfile,
+  LogFile,
   LogSettings,
   Protection,
   Setpoint,
@@ -56,6 +57,11 @@ export const setLogging = (slot: string, channel: ChannelId, enabled: boolean) =
   send(`/api/devices/${slot}/channels/${channel}/log`, 'PUT', { enabled });
 
 export const getLogSettings = () => request<LogSettings>('/api/log', 'GET');
+
+export const listLogFiles = () => request<LogFile[]>('/api/log/files', 'GET');
+
+/** A plain link target, the browser does the download. */
+export const logFileUrl = (name: string) => `/api/log/files/${encodeURIComponent(name)}`;
 
 export const setLogInterval = (interval_secs: number) =>
   request<LogSettings>('/api/log', 'PUT', { interval_secs });

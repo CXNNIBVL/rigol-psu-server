@@ -18,7 +18,9 @@ pub mod supervisor;
 pub use actor::{CommandError, SupplyHandle};
 pub use clamp::{Clamp, ClampViolation};
 pub use config::{ChannelConfig, Config, ConfigError, LogConfig, PollConfig, SupplyConfig};
-pub use csvlog::{read_history, CsvLogger, History, LogControl};
+pub use csvlog::{
+    parse_file_name, read_file, read_history, CsvLogger, FileIndex, History, LogControl, LogFile,
+};
 pub use model::{ChannelView, DeviceStatus, DeviceView, Limits, OfflineCode, SystemState};
 pub use profile::{apply, power_cycle, power_off, power_on, stale_claims, ApplyError};
 pub use store::{

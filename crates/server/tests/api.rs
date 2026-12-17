@@ -497,3 +497,29 @@ async fn history_of_a_channel_that_never_logged_is_empty_not_an_error() {
 
     h.supervisor.shutdown().await;
 }
+
+#[tokio::test]
+async fn log_files_are_listed_and_only_log_files_can_be_downloaded() {
+    let h = harness();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
+
+    // the harness logs to a directory that does not exist: nothing logged yet
+    let response = h
+        .router
+        .clone()
+        .oneshot(get("/api/log/files"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await, serde_json::json!([]));
+
+    for uri in [
+        "/api/log/files/psu1_CH1_2026-12-17.csv",
+        "/api/log/files/..%2Fdata.db",
+        "/api/log/files/data.db",
+    ] {
+        let response = h.router.clone().oneshot(get(uri)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    h.supervisor.shutdown().await;
+}

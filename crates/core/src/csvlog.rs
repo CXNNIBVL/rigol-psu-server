@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dp832::ChannelId;
@@ -45,6 +45,7 @@ pub struct LogControl {
     /// that is the floor.
     min_interval: Duration,
     interval: RwLock<Duration>,
+    index: FileIndex,
 }
 
 impl LogControl {
@@ -54,7 +55,13 @@ impl LogControl {
             dir: dir.into(),
             min_interval,
             interval: RwLock::new(interval.clamp(min_interval, MAX_INTERVAL)),
+            index: FileIndex::default(),
         }
+    }
+
+    /// The log files in the log directory, see [`FileIndex::list`].
+    pub fn files(&self) -> io::Result<Vec<LogFile>> {
+        self.index.list(&self.dir)
     }
 
     pub fn dir(&self) -> &Path {
@@ -274,6 +281,139 @@ pub fn read_history(
         history.power.push(mean(2));
     }
     Ok(history)
+}
+
+/// One log file, as the file list shows it: which data, how much of it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LogFile {
+    pub name: String,
+    pub slot: String,
+    pub channel: ChannelId,
+    /// `YYYY-MM-DD`, UTC.
+    pub day: String,
+    pub size_bytes: u64,
+    /// Data rows, the header not counted.
+    pub rows: usize,
+    /// Unix seconds of the first and last row, `None` for an empty file.
+    pub first: Option<f64>,
+    pub last: Option<f64>,
+}
+
+/// Whether `name` is a log file name this server writes, and nothing that
+/// could reach outside the log directory: `<slot>_<CH>_<YYYY-MM-DD>.csv`.
+pub fn parse_file_name(name: &str) -> Option<(String, ChannelId, String)> {
+    let stem = name.strip_suffix(".csv")?;
+    let (rest, day) = stem.rsplit_once('_')?;
+    let (slot, channel) = rest.rsplit_once('_')?;
+    let channel: ChannelId = channel.parse().ok()?;
+    let slot_ok = !slot.is_empty()
+        && slot
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let b = day.as_bytes();
+    let day_ok = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        });
+    // only the canonical spelling, `CH1`, so one file has one name
+    (slot_ok && day_ok && rest.ends_with(channel.as_scpi()))
+        .then(|| (slot.to_string(), channel, day.to_string()))
+}
+
+/// Read a log file, `name` checked with [`parse_file_name`] first.
+pub fn read_file(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    if parse_file_name(name).is_none() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no such log file"));
+    }
+    std::fs::read(dir.join(name))
+}
+
+/// Rows and time span of one file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Summary {
+    rows: usize,
+    first: Option<f64>,
+    last: Option<f64>,
+}
+
+fn summarize(path: &Path) -> io::Result<Summary> {
+    let text = std::fs::read_to_string(path)?;
+    let mut lines = text.lines().skip(1).filter(|l| !l.is_empty());
+    let unix = |l: &str| l.split(',').nth(1).and_then(|v| v.parse().ok());
+    let first = lines.next();
+    let mut rows = usize::from(first.is_some());
+    let mut last = first;
+    for l in lines {
+        rows += 1;
+        last = Some(l);
+    }
+    Ok(Summary {
+        rows,
+        first: first.and_then(unix),
+        last: last.and_then(unix),
+    })
+}
+
+/// The file list, with rows and time span remembered per file: counting them
+/// means reading the file, and only today's files still change.
+#[derive(Default)]
+pub struct FileIndex {
+    seen: Mutex<BTreeMap<String, (u64, SystemTime, Summary)>>,
+}
+
+impl FileIndex {
+    /// Every log file in `dir`, newest day first. A missing directory is an
+    /// empty list, nothing has been logged yet.
+    pub fn list(&self, dir: &Path) -> io::Result<Vec<LogFile>> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut seen = self.seen.lock().unwrap();
+        let mut files = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((slot, channel, day)) = parse_file_name(&name) else {
+                continue;
+            };
+            let meta = entry.metadata()?;
+            if !meta.is_file() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let summary = match seen.get(&name) {
+                Some((len, at, s)) if *len == meta.len() && *at == modified => *s,
+                _ => {
+                    let s = summarize(&entry.path())?;
+                    seen.insert(name.clone(), (meta.len(), modified, s));
+                    s
+                }
+            };
+            files.push(LogFile {
+                name,
+                slot,
+                channel,
+                day,
+                size_bytes: meta.len(),
+                rows: summary.rows,
+                first: summary.first,
+                last: summary.last,
+            });
+        }
+        // forget files that are gone
+        seen.retain(|name, _| files.iter().any(|f| f.name == *name));
+        files.sort_by(|a, b| {
+            b.day
+                .cmp(&a.day)
+                .then_with(|| a.slot.cmp(&b.slot))
+                .then_with(|| a.channel.cmp(&b.channel))
+        });
+        Ok(files)
+    }
 }
 
 /// `unix_s` and the three values of one CSV row, `None` for a broken row.

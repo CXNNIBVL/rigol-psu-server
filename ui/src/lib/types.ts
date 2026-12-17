@@ -150,3 +150,17 @@ export interface LogSettings {
   min_interval_secs: number;
   max_interval_secs: number;
 }
+
+/** One CSV log file, as `GET /api/log/files` lists it. */
+export interface LogFile {
+  name: string;
+  slot: string;
+  channel: ChannelId;
+  /** YYYY-MM-DD, UTC. */
+  day: string;
+  size_bytes: number;
+  rows: number;
+  /** Unix seconds, null for an empty file. */
+  first: number | null;
+  last: number | null;
+}

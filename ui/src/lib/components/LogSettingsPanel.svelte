@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { ApiFailure, getLogSettings, setLogInterval } from '../api';
-  import type { DeviceView, LogSettings } from '../types';
+  import {
+    ApiFailure,
+    getLogSettings,
+    listLogFiles,
+    logFileUrl,
+    setLogInterval,
+  } from '../api';
+  import { clockTime, fileSize, span } from '../format';
+  import type { DeviceView, LogFile, LogSettings } from '../types';
 
   let { devices }: { devices: DeviceView[] } = $props();
 
@@ -23,12 +30,31 @@
     ),
   );
 
+  let files = $state<LogFile[] | null>(null);
+  let filesBusy = $state(false);
+
+  // the label the bench shows, the slot if the config no longer has it
+  const labelOf = (f: LogFile) =>
+    `${devices.find((d) => d.slot === f.slot)?.label ?? f.slot} ${f.channel}`;
+
   async function load() {
     try {
       settings = await getLogSettings();
       error = null;
     } catch (e) {
       error = e instanceof ApiFailure ? e.detail.message : String(e);
+    }
+    await loadFiles();
+  }
+
+  async function loadFiles() {
+    filesBusy = true;
+    try {
+      files = await listLogFiles();
+    } catch (e) {
+      error = e instanceof ApiFailure ? e.detail.message : String(e);
+    } finally {
+      filesBusy = false;
     }
   }
 
@@ -136,6 +162,77 @@
           </ul>
         {/if}
       </div>
+    </div>
+  {/if}
+
+  {#if files}
+    <div class="space-y-2">
+      <div class="flex items-center gap-3">
+        <h3 class="font-semibold">Files</h3>
+        <button
+          type="button"
+          class="btn btn-sm preset-tonal"
+          onclick={loadFiles}
+          disabled={filesBusy}
+        >
+          Refresh
+        </button>
+      </div>
+      {#if files.length === 0}
+        <p class="text-sm opacity-60" data-testid="log-files-empty">
+          No CSV files yet. They appear once a channel logs.
+        </p>
+      {:else}
+        <p class="text-xs opacity-60">
+          Columns in every file: time_utc, unix_s, volt, curr, power, output_on, status.
+          Empty values are rows written while the supply was not answering.
+        </p>
+        <div class="card preset-outlined-surface-200-800 overflow-x-auto max-w-4xl">
+          <table class="table text-sm" data-testid="log-files">
+            <thead>
+              <tr>
+                <th>Channel</th>
+                <th>Day (UTC)</th>
+                <th>Data</th>
+                <th class="text-right">Rows</th>
+                <th class="text-right">Size</th>
+                <th><span class="sr-only">Download</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each files as f (f.name)}
+                <tr data-testid="log-file-{f.name}">
+                  <td class="whitespace-nowrap">{labelOf(f)}</td>
+                  <td class="whitespace-nowrap tabular-nums">{f.day}</td>
+                  <td class="whitespace-nowrap tabular-nums">
+                    {#if f.first !== null && f.last !== null}
+                      {clockTime(f.first)}–{clockTime(f.last)}
+                      <span class="opacity-60">({span(f.last - f.first)})</span>
+                    {:else}
+                      <span class="opacity-60">empty</span>
+                    {/if}
+                  </td>
+                  <td class="text-right tabular-nums">{f.rows.toLocaleString()}</td>
+                  <td class="text-right tabular-nums whitespace-nowrap">{fileSize(f.size_bytes)}</td>
+                  <td class="text-right">
+                    <a
+                      class="btn btn-sm preset-filled-primary-500"
+                      href={logFileUrl(f.name)}
+                      download={f.name}
+                      aria-label="Download {f.name}"
+                    >
+                      Download
+                    </a>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <p class="text-xs opacity-60">
+          Data times in local time. The files are never deleted by the server.
+        </p>
+      {/if}
     </div>
   {/if}
 

@@ -41,6 +41,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
         .route("/log", get(get_log_settings).put(put_log_settings))
+        .route("/log/files", get(get_log_files))
+        .route("/log/files/{name}", get(download_log_file))
         .route(
             "/devices/{slot}/channels/{channel}/history",
             get(get_history),
@@ -352,6 +354,66 @@ pub async fn get_history(
     })?;
 
     Ok(Json(history))
+}
+
+#[utoipa::path(
+    get, path = "/api/log/files", tag = "bench",
+    responses((status = 200, description = "Every CSV log file, newest day first, \
+        with its rows and time span.", body = Vec<psu_core::LogFile>)))]
+pub async fn get_log_files(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<psu_core::LogFile>>, ApiError> {
+    let log = Arc::clone(&state.log);
+    // counting rows reads files, keep it off the async workers
+    let files = tokio::task::spawn_blocking(move || log.files())
+        .await
+        .map_err(|e| log_error(e.to_string()))?
+        .map_err(|e| log_error(e.to_string()))?;
+    Ok(Json(files))
+}
+
+#[utoipa::path(
+    get, path = "/api/log/files/{name}", tag = "bench",
+    params(("name" = String, Path, description = "As `/api/log/files` lists it")),
+    responses(
+        (status = 200, description = "The CSV file, as a download", content_type = "text/csv"),
+        (status = 404, description = "No such log file", body = ApiError)))]
+pub async fn download_log_file(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    let dir = state.log.dir().to_path_buf();
+    let wanted = name.clone();
+    let bytes = tokio::task::spawn_blocking(move || psu_core::read_file(&dir, &wanted))
+        .await
+        .map_err(|e| log_error(e.to_string()))?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ApiError::not_found(format!("no log file `{name}`")),
+            _ => log_error(e.to_string()),
+        })?;
+    // the name passed parse_file_name, so it is safe inside the header
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/csv; charset=utf-8".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn log_error(message: String) -> ApiError {
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "LOG_READ_FAILED",
+        message,
+    )
 }
 
 /// Full state snapshots, pushed on every publish tick.

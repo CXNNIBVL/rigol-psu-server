@@ -11,15 +11,29 @@ const SETTINGS = {
   max_interval_secs: 3600,
 };
 
-function serve(put: (body: { interval_secs: number }) => Response) {
+const FILE = {
+  name: 'psu1_CH1_2026-12-17.csv',
+  slot: 'psu1',
+  channel: 'CH1',
+  day: '2026-12-17',
+  size_bytes: 5_200_000,
+  rows: 86_400,
+  first: 1797465600,
+  last: 1797465600 + 3 * 3600 + 12 * 60,
+};
+
+function serve(put: (body: { interval_secs: number }) => Response, files: unknown[] = []) {
   const sent: unknown[] = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (_url: string, init?: RequestInit) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body));
         sent.push(body);
         return put(body);
+      }
+      if (url === '/api/log/files') {
+        return { ok: true, status: 200, json: async () => files } as Response;
       }
       return { ok: true, status: 200, json: async () => SETTINGS } as Response;
     }),
@@ -84,5 +98,25 @@ describe('LogSettingsPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('out of range');
+  });
+
+  it('lists the files with what is in them and a download link', async () => {
+    serve(() => ok(SETTINGS), [FILE]);
+    render(LogSettingsPanel, { devices: [device()] });
+
+    const row = await screen.findByTestId('log-file-psu1_CH1_2026-12-17.csv');
+    expect(row).toHaveTextContent('Bench Left CH1');
+    expect(row).toHaveTextContent('2026-12-17');
+    expect(row).toHaveTextContent('(3 h 12 min)');
+    expect(row).toHaveTextContent('86,400');
+    expect(row).toHaveTextContent('5.2 MB');
+    const link = screen.getByRole('link', { name: 'Download psu1_CH1_2026-12-17.csv' });
+    expect(link).toHaveAttribute('href', '/api/log/files/psu1_CH1_2026-12-17.csv');
+  });
+
+  it('says so when there are no files yet', async () => {
+    serve(() => ok(SETTINGS), []);
+    render(LogSettingsPanel, { devices: [device()] });
+    expect(await screen.findByTestId('log-files-empty')).toBeInTheDocument();
   });
 });

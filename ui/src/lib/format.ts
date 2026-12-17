@@ -248,3 +248,24 @@ export function isWritable(device: DeviceView, channel: ChannelView): boolean {
 export function canEnergise(device: DeviceView, channel: ChannelView): boolean {
   return isWritable(device, channel) && device.state !== 'quarantined';
 }
+
+/** `5.2 MB`, `830 kB`, `12 B`. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1e6) return `${Math.round(bytes / 1000)} kB`;
+  return `${(bytes / 1e6).toFixed(1)} MB`;
+}
+
+/** `3 h 12 min`, `45 min`, `20 s`. */
+export function span(secs: number): string {
+  if (secs < 60) return `${Math.round(secs)} s`;
+  const min = Math.round(secs / 60);
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+
+/** Local 24 h clock, `14:05`. */
+export function clockTime(unix: number): string {
+  const d = new Date(unix * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
