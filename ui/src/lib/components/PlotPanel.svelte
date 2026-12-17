@@ -36,6 +36,22 @@
   };
   const STORE = 'rigol-psu.plot';
 
+  // 24 h clock in local time; uPlot's default is a 12 h one whatever the locale
+  const two = (n: number) => String(n).padStart(2, '0');
+  const clock = (d: Date, secs: boolean) =>
+    `${two(d.getHours())}:${two(d.getMinutes())}${secs ? ':' + two(d.getSeconds()) : ''}`;
+  // the date under the first tick and wherever the day changes
+  function ticks(splits: number[], incr: number): string[] {
+    return splits.map((v, i) => {
+      const d = new Date(v * 1000);
+      const prev = i > 0 ? new Date(splits[i - 1]! * 1000) : null;
+      const label = clock(d, incr < 60);
+      return !prev || prev.getDate() !== d.getDate()
+        ? `${label}\n${d.getDate()}.${d.getMonth() + 1}.`
+        : label;
+    });
+  }
+
   const channels = $derived(
     devices.flatMap((d) =>
       d.channels.map((c) => ({
@@ -159,7 +175,12 @@
           legend: { live: true },
           scales: { x: { time: true, range: () => window_() } },
           axes: [
-            { stroke: AXIS, grid: { stroke: GRID, width: 1 }, ticks: { stroke: GRID, width: 1 } },
+            {
+              stroke: AXIS,
+              grid: { stroke: GRID, width: 1 },
+              ticks: { stroke: GRID, width: 1 },
+              values: (_u, splits, _axis, _space, incr) => ticks(splits, incr),
+            },
             {
               stroke: AXIS,
               grid: { stroke: GRID, width: 1 },
@@ -169,7 +190,7 @@
             },
           ],
           series: [
-            { value: (_u, v) => (v == null ? '–' : new Date(v * 1000).toLocaleTimeString()) },
+            { value: (_u, v) => (v == null ? '–' : clock(new Date(v * 1000), true)) },
             ...shown.map((c) => ({
               label: c.label,
               stroke: colorOf(c.key),
@@ -256,7 +277,7 @@
       <button
         type="button"
         class="btn btn-sm {selected.includes(c.key)
-          ? 'preset-tonal-surface'
+          ? 'preset-tonal-primary'
           : 'preset-outlined-surface-500 opacity-60 hover:opacity-100'}"
         aria-pressed={selected.includes(c.key)}
         onclick={() => toggle(c.key)}
@@ -334,6 +355,14 @@
   :global(.u-legend) {
     color: #cfcfcf;
     font-size: 0.75rem;
+  }
+  /* a line key like on the toggles, not a filled box */
+  :global(.u-legend .u-marker) {
+    height: 0 !important;
+    width: 1rem !important;
+    border-width: 2px 0 0 0 !important;
+    background: none !important;
+    vertical-align: middle;
   }
   :global(.u-select) {
     background: rgba(255, 255, 255, 0.08);
