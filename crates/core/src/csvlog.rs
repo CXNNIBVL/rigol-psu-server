@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dp832::ChannelId;
 
-use crate::model::{DeviceStatus, SystemState};
+use crate::model::{DeviceStatus, OfflineCode, SystemState};
 
 const HEADER: &str = "time_utc,unix_s,volt,curr,power,output_on,status";
 
@@ -129,6 +129,9 @@ impl CsvLogger {
         std::fs::create_dir_all(&self.dir)?;
 
         for (device, channel) in logged {
+            if !has_something_to_say(&device.status, channel.measurement.is_some()) {
+                continue;
+            }
             let status = match device.status {
                 DeviceStatus::Online => "online",
                 DeviceStatus::Offline { .. } => "offline",
@@ -157,6 +160,17 @@ impl CsvLogger {
         }
         Ok(())
     }
+}
+
+/// Whether a row is worth writing. A real outage is, as a gap; the moments at
+/// startup before the first reading are not, they are no outage, just a
+/// server that has not looked yet.
+fn has_something_to_say(status: &DeviceStatus, measured: bool) -> bool {
+    measured
+        || matches!(
+            status,
+            DeviceStatus::Offline { code, .. } if *code != OfflineCode::NotYetContacted
+        )
 }
 
 /// The open file for this channel and day, rolling over at UTC midnight.

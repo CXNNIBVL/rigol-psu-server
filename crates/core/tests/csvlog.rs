@@ -157,3 +157,31 @@ fn switching_off_and_on_or_restarting_appends_without_a_second_header() {
         "header and three rows, none while off"
     );
 }
+
+#[test]
+fn nothing_is_written_before_the_first_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut logger = logger(dir.path());
+    let t = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 10);
+
+    // not yet contacted, as the supervisor starts out
+    let mut s = state();
+    s.device_mut("psu1").unwrap().status = DeviceStatus::Offline {
+        code: OfflineCode::NotYetContacted,
+        message: "not yet contacted".into(),
+    };
+    logger.record(&s, t).unwrap();
+    // answering, but not measured yet
+    s.device_mut("psu1").unwrap().status = DeviceStatus::Online;
+    logger.record(&s, t + Duration::from_secs(1)).unwrap();
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "no file for rows that say nothing"
+    );
+
+    online(&mut s, 5.0, 1.0);
+    logger.record(&s, t + Duration::from_secs(2)).unwrap();
+    let text = read(dir.path(), "psu1_CH1_2026-12-17.csv");
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.lines().nth(1).unwrap().contains(",5.0000,"));
+}
