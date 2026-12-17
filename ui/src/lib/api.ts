@@ -58,6 +58,12 @@ export const setLogging = (slot: string, channel: ChannelId, enabled: boolean) =
 
 export const getLogSettings = () => request<LogSettings>('/api/log', 'GET');
 
+/** Log the channel to a file of its own from now on; switches logging on. */
+export const newLogFile = (slot: string, channel: ChannelId, label: string | null) =>
+  request<{ file: string }>(`/api/devices/${slot}/channels/${channel}/log/new-file`, 'POST', {
+    label,
+  });
+
 export const listLogFiles = () => request<LogFile[]>('/api/log/files', 'GET');
 
 /** A plain link target, the browser does the download. */

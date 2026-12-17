@@ -358,15 +358,35 @@ fn logging_is_switched_per_channel_and_survives_a_reopen() {
     drop(s);
 
     let s = Store::open(&path).unwrap();
+    let pairs = |s: &Store| -> Vec<_> {
+        s.logged_channels()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.slot, l.channel, l.suffix))
+            .collect()
+    };
     assert_eq!(
-        s.logged_channels().unwrap(),
+        pairs(&s),
         [
-            ("psu1".to_string(), ChannelId::Ch1),
-            ("psu2".to_string(), ChannelId::Ch3)
+            ("psu1".to_string(), ChannelId::Ch1, None),
+            ("psu2".to_string(), ChannelId::Ch3, None)
         ]
     );
     s.set_logging("psu1", ChannelId::Ch1, false).unwrap();
     assert_eq!(s.logged_channels().unwrap().len(), 1);
+
+    // a new file switches logging on; "on" again keeps it, "off" forgets it
+    s.start_log_file("psu1", ChannelId::Ch2, "120000_run")
+        .unwrap();
+    s.set_logging("psu1", ChannelId::Ch2, true).unwrap();
+    assert!(pairs(&s).contains(&(
+        "psu1".to_string(),
+        ChannelId::Ch2,
+        Some("120000_run".to_string())
+    )));
+    s.set_logging("psu1", ChannelId::Ch2, false).unwrap();
+    s.set_logging("psu1", ChannelId::Ch2, true).unwrap();
+    assert!(pairs(&s).contains(&("psu1".to_string(), ChannelId::Ch2, None)));
 }
 
 #[test]

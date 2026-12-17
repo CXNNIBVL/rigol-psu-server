@@ -62,6 +62,11 @@ export interface ChannelView {
   violation: ClampViolation | null;
   /** Whether the server writes this channel's V/I/P to CSV. */
   logging: boolean;
+  /**
+   * While logging to a file of its own ("New file"), the part of the file name
+   * after the day, `HHMMSS` or `HHMMSS_<name>` (UTC). Null is the day file.
+   */
+  log_suffix: string | null;
 }
 
 export type OfflineCode =
@@ -158,6 +163,8 @@ export interface LogFile {
   channel: ChannelId;
   /** YYYY-MM-DD, UTC. */
   day: string;
+  /** `HHMMSS` or `HHMMSS_<name>` for a file started with "New file". */
+  suffix: string | null;
   size_bytes: number;
   rows: number;
   /** Unix seconds, null for an empty file. */

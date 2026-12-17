@@ -523,3 +523,64 @@ async fn log_files_are_listed_and_only_log_files_can_be_downloaded() {
     }
     h.supervisor.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_new_log_file_switches_logging_on_and_refuses_odd_names() {
+    let h = harness();
+    let new_file = |label: Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/devices/psu1/channels/CH2/log/new-file")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "label": label }).to_string(),
+            ))
+            .unwrap()
+    };
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file("ttc-test".into()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let file = body_json(response).await["file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        file.starts_with("psu1_CH2_") && file.ends_with("_ttc-test.csv"),
+        "{file}"
+    );
+    assert!(
+        psu_core::parse_file_name(&file).is_some(),
+        "the name it hands out is valid"
+    );
+
+    let state = h.supervisor.snapshot();
+    let ch = state
+        .device("psu1")
+        .unwrap()
+        .channel(dp832::ChannelId::Ch2)
+        .unwrap();
+    assert!(ch.logging);
+    assert!(ch.log_suffix.as_deref().unwrap().ends_with("_ttc-test"));
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file("a/b".into()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = h
+        .router
+        .clone()
+        .oneshot(new_file(Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    h.supervisor.shutdown().await;
+}

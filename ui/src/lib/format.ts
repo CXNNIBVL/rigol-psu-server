@@ -269,3 +269,22 @@ export function clockTime(unix: number): string {
   const d = new Date(unix * 1000);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
+
+/**
+ * `14:30:05 UTC · ttc-test` for a file suffix `143005_ttc-test`, what a file
+ * started with "New file" says about itself.
+ */
+export function suffixLabel(suffix: string): string {
+  const [time = '', ...rest] = suffix.split('_');
+  const clock = `${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4, 6)} UTC`;
+  return rest.length ? `${clock} · ${rest.join('_')}` : clock;
+}
+
+/** What the UI lets through as a file name: letters, digits, `-`. */
+export function cleanLabel(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9-]/g, '')
+    .slice(0, 40);
+}

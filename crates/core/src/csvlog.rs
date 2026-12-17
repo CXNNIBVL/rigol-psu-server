@@ -27,7 +27,7 @@ use crate::model::{DeviceStatus, OfflineCode, SystemState};
 const HEADER: &str = "time_utc,unix_s,volt,curr,power,output_on,status";
 
 struct OpenFile {
-    day: String,
+    name: String,
     out: BufWriter<File>,
 }
 
@@ -158,7 +158,13 @@ impl CsvLogger {
                 None => "",
             };
 
-            let file = open_file(&mut self.files, &self.dir, &device.slot, channel.id, &day)?;
+            let name = file_name(
+                &device.slot,
+                channel.id,
+                &day,
+                channel.log_suffix.as_deref(),
+            );
+            let file = open_file(&mut self.files, &self.dir, &device.slot, channel.id, &name)?;
             writeln!(
                 file.out,
                 "{time_utc},{unix_s},{volt},{curr},{power},{output_on},{status}"
@@ -180,21 +186,24 @@ fn has_something_to_say(status: &DeviceStatus, measured: bool) -> bool {
         )
 }
 
-/// The open file for this channel and day, rolling over at UTC midnight.
+/// The open file for this channel, rolling over to a new one at UTC midnight
+/// or when the channel is switched to a file of its own.
 fn open_file<'a>(
     files: &'a mut BTreeMap<(String, ChannelId), OpenFile>,
     dir: &Path,
     slot: &str,
     id: ChannelId,
-    day: &str,
+    name: &str,
 ) -> io::Result<&'a mut OpenFile> {
     let key = (slot.to_string(), id);
-    if files.get(&key).is_some_and(|f| f.day != day) {
+    if files.get(&key).is_some_and(|f| f.name != name) {
         files.remove(&key);
     }
     if !files.contains_key(&key) {
-        let path = dir.join(format!("{slot}_{id}_{day}.csv"));
-        let f = OpenOptions::new().create(true).append(true).open(&path)?;
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(name))?;
         // header only for a fresh file, a restart on the same day just appends
         let fresh = f.metadata()?.len() == 0;
         let mut out = BufWriter::new(f);
@@ -204,12 +213,55 @@ fn open_file<'a>(
         files.insert(
             key.clone(),
             OpenFile {
-                day: day.to_string(),
+                name: name.to_string(),
                 out,
             },
         );
     }
     Ok(files.get_mut(&key).unwrap())
+}
+
+/// The longest name the UI may give a file.
+pub const MAX_LABEL: usize = 40;
+
+/// `<slot>_<CH>_<day>.csv`, or `<slot>_<CH>_<day>_<suffix>.csv` for a channel
+/// logging to a file of its own.
+pub fn file_name(slot: &str, id: ChannelId, day: &str, suffix: Option<&str>) -> String {
+    match suffix {
+        Some(s) => format!("{slot}_{id}_{day}_{s}.csv"),
+        None => format!("{slot}_{id}_{day}.csv"),
+    }
+}
+
+/// A name for a file of its own: letters, digits and `-`, at most
+/// [`MAX_LABEL`]. Nothing that needs quoting in a file name or a header.
+pub fn valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_LABEL
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The suffix for a file started at `now`: the UTC time, `HHMMSS`, and the
+/// label if there is one, `HHMMSS_<label>`.
+pub fn new_suffix(now: SystemTime, label: Option<&str>) -> Result<String, String> {
+    let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() % 86_400;
+    let time = format!("{:02}{:02}{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+    match label.map(str::trim).filter(|l| !l.is_empty()) {
+        None => Ok(time),
+        Some(l) if valid_label(l) => Ok(format!("{time}_{l}")),
+        Some(l) => Err(format!(
+            "`{l}` is no file name: use letters, digits and -, at most {MAX_LABEL}"
+        )),
+    }
+}
+
+/// A log file name taken apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedName {
+    pub slot: String,
+    pub channel: ChannelId,
+    pub day: String,
+    pub suffix: Option<String>,
 }
 
 /// A stretch of one channel's CSV log, column wise as the plot wants it.
@@ -224,6 +276,15 @@ pub struct History {
     pub power: Vec<Option<f64>>,
     /// How many logged rows each point averages, 1 when nothing was thinned.
     pub rows_per_point: usize,
+}
+
+impl History {
+    fn default_one() -> Self {
+        Self {
+            rows_per_point: 1,
+            ..Default::default()
+        }
+    }
 }
 
 /// Read `slot`/`id` from the day files covering `since..=until`, thinned to at
@@ -246,24 +307,37 @@ pub fn read_history(
         .unwrap_or_default()
         .as_secs_f64();
 
-    let mut rows: Vec<(f64, [Option<f64>; 3])> = Vec::new();
-    let mut day = since_s.max(0.0) as u64 / 86_400;
+    let first_day = since_s.max(0.0) as u64 / 86_400;
     let last_day = until_s.max(0.0) as u64 / 86_400;
-    while day <= last_day {
-        let (name, _) = utc_stamp(Duration::from_secs(day * 86_400));
-        let path = dir.join(format!("{slot}_{id}_{name}.csv"));
-        match std::fs::read_to_string(&path) {
-            Ok(text) => rows.extend(
-                text.lines()
-                    .skip(1)
-                    .filter_map(parse_row)
-                    .filter(|(t, _)| *t >= since_s && *t <= until_s),
-            ),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+    let days: Vec<String> = (first_day..=last_day)
+        .map(|d| utc_stamp(Duration::from_secs(d * 86_400)).0)
+        .collect();
+
+    // every file of the channel on those days: the plain day file and the
+    // ones started with "New file"
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(History::default_one()),
+        Err(e) => return Err(e),
+    };
+    let mut rows: Vec<(f64, [Option<f64>; 3])> = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let Some(p) = parse_file_name(&name) else {
+            continue;
+        };
+        if p.slot != slot || p.channel != id || !days.contains(&p.day) {
+            continue;
         }
-        day += 1;
+        let text = std::fs::read_to_string(dir.join(&name))?;
+        rows.extend(
+            text.lines()
+                .skip(1)
+                .filter_map(parse_row)
+                .filter(|(t, _)| *t >= since_s && *t <= until_s),
+        );
     }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let per = rows.len().div_ceil(max_points.max(1)).max(1);
     let mut history = History {
@@ -292,6 +366,9 @@ pub struct LogFile {
     pub channel: ChannelId,
     /// `YYYY-MM-DD`, UTC.
     pub day: String,
+    /// `HHMMSS` or `HHMMSS_<label>` for a file started with "New file", `None`
+    /// for the plain day file.
+    pub suffix: Option<String>,
     pub size_bytes: u64,
     /// Data rows, the header not counted.
     pub rows: usize,
@@ -301,25 +378,63 @@ pub struct LogFile {
 }
 
 /// Whether `name` is a log file name this server writes, and nothing that
-/// could reach outside the log directory: `<slot>_<CH>_<YYYY-MM-DD>.csv`.
-pub fn parse_file_name(name: &str) -> Option<(String, ChannelId, String)> {
+/// could reach outside the log directory: `<slot>_<CH>_<YYYY-MM-DD>.csv`, or
+/// with `_<HHMMSS>` or `_<HHMMSS>_<label>` after the day.
+pub fn parse_file_name(name: &str) -> Option<ParsedName> {
     let stem = name.strip_suffix(".csv")?;
-    let (rest, day) = stem.rsplit_once('_')?;
-    let (slot, channel) = rest.rsplit_once('_')?;
-    let channel: ChannelId = channel.parse().ok()?;
+    // the slot may hold `_` itself, so find the channel by what follows it
+    let mut from = 0;
+    while let Some(i) = stem[from..].find("_CH").map(|i| i + from) {
+        if let Some(parsed) = parse_at(stem, i) {
+            return Some(parsed);
+        }
+        from = i + 1;
+    }
+    None
+}
+
+fn parse_at(stem: &str, at: usize) -> Option<ParsedName> {
+    let slot = &stem[..at];
+    let rest = &stem[at + 1..];
+    let channel: ChannelId = rest.get(..3)?.parse().ok()?;
+    // only the canonical spelling, `CH1`, so one file has one name
+    if rest.get(..3)? != channel.as_scpi() {
+        return None;
+    }
+    let rest = rest.get(3..)?.strip_prefix('_')?;
+    let day = rest.get(..10)?;
+    let rest = rest.get(10..)?;
+
     let slot_ok = !slot.is_empty()
         && slot
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let b = day.as_bytes();
-    let day_ok = b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            _ => c.is_ascii_digit(),
-        });
-    // only the canonical spelling, `CH1`, so one file has one name
-    (slot_ok && day_ok && rest.ends_with(channel.as_scpi()))
-        .then(|| (slot.to_string(), channel, day.to_string()))
+    let day_ok = b.iter().enumerate().all(|(i, c)| match i {
+        4 | 7 => *c == b'-',
+        _ => c.is_ascii_digit(),
+    });
+    let suffix = match rest {
+        "" => None,
+        r => {
+            let s = r.strip_prefix('_')?;
+            let (time, label) = match s.split_once('_') {
+                Some((t, l)) => (t, Some(l)),
+                None => (s, None),
+            };
+            let time_ok = time.len() == 6 && time.bytes().all(|c| c.is_ascii_digit());
+            if !time_ok || label.is_some_and(|l| !valid_label(l)) {
+                return None;
+            }
+            Some(s.to_string())
+        }
+    };
+    (slot_ok && day_ok).then(|| ParsedName {
+        slot: slot.to_string(),
+        channel,
+        day: day.to_string(),
+        suffix,
+    })
 }
 
 /// Read a log file, `name` checked with [`parse_file_name`] first.
@@ -377,7 +492,13 @@ impl FileIndex {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some((slot, channel, day)) = parse_file_name(&name) else {
+            let Some(ParsedName {
+                slot,
+                channel,
+                day,
+                suffix,
+            }) = parse_file_name(&name)
+            else {
                 continue;
             };
             let meta = entry.metadata()?;
@@ -398,6 +519,7 @@ impl FileIndex {
                 slot,
                 channel,
                 day,
+                suffix,
                 size_bytes: meta.len(),
                 rows: summary.rows,
                 first: summary.first,
@@ -411,6 +533,7 @@ impl FileIndex {
                 .cmp(&a.day)
                 .then_with(|| a.slot.cmp(&b.slot))
                 .then_with(|| a.channel.cmp(&b.channel))
+                .then_with(|| a.suffix.cmp(&b.suffix))
         });
         Ok(files)
     }
@@ -423,6 +546,11 @@ fn parse_row(line: &str) -> Option<(f64, [Option<f64>; 3])> {
     let t = f.next()?.parse().ok()?;
     let mut value = || f.next().map(|v| v.parse().ok());
     Some((t, [value()?, value()?, value()?]))
+}
+
+/// `YYYY-MM-DD` of `t` in UTC, the day part of the file names.
+pub fn utc_day(t: SystemTime) -> String {
+    utc_stamp(t.duration_since(UNIX_EPOCH).unwrap_or_default()).0
 }
 
 /// `("YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS.mmmZ")` for a time since the epoch.

@@ -19,12 +19,13 @@ pub use actor::{CommandError, SupplyHandle};
 pub use clamp::{Clamp, ClampViolation};
 pub use config::{ChannelConfig, Config, ConfigError, LogConfig, PollConfig, SupplyConfig};
 pub use csvlog::{
-    parse_file_name, read_file, read_history, CsvLogger, FileIndex, History, LogControl, LogFile,
+    file_name, new_suffix, parse_file_name, read_file, read_history, valid_label, CsvLogger,
+    FileIndex, History, LogControl, LogFile, ParsedName,
 };
 pub use model::{ChannelView, DeviceStatus, DeviceView, Limits, OfflineCode, SystemState};
 pub use profile::{apply, power_cycle, power_off, power_on, stale_claims, ApplyError};
 pub use store::{
-    ChannelPreset, Claim, DeviceProfile, NewChannelPreset, NewDeviceProfile, NewProfileBinding,
-    ProfileBinding, Store, StoreError,
+    ChannelPreset, Claim, DeviceProfile, LoggedChannel, NewChannelPreset, NewDeviceProfile,
+    NewProfileBinding, ProfileBinding, Store, StoreError,
 };
 pub use supervisor::Supervisor;

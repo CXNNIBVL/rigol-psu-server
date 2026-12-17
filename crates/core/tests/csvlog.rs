@@ -6,8 +6,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use dp832::{ChannelId, Measurement};
 use psu_core::{
-    parse_file_name, read_file, read_history, Config, CsvLogger, DeviceStatus, FileIndex,
-    OfflineCode, Supervisor, SystemState,
+    new_suffix, parse_file_name, read_file, read_history, Config, CsvLogger, DeviceStatus,
+    FileIndex, LoggedChannel, OfflineCode, Supervisor, SystemState,
 };
 
 const CONFIG: &str = r#"
@@ -40,7 +40,11 @@ serial = "DP8A0001"
 fn state() -> SystemState {
     let config = Config::parse(CONFIG, "test.toml").unwrap();
     let supervisor = Supervisor::start(&config, |_| Err::<dp832::SimulatedDp832, _>("no hardware"));
-    supervisor.set_logging(&[("psu1".to_string(), ChannelId::Ch1)]);
+    supervisor.set_logging(&[LoggedChannel {
+        slot: "psu1".into(),
+        channel: ChannelId::Ch1,
+        suffix: None,
+    }]);
     supervisor.snapshot()
 }
 
@@ -242,13 +246,20 @@ fn history_spans_day_files_keeps_gaps_and_thins_by_averaging() {
 
 #[test]
 fn only_log_file_names_are_accepted() {
+    let p = parse_file_name("psu1_CH1_2026-12-17.csv").unwrap();
     assert_eq!(
-        parse_file_name("psu1_CH1_2026-12-17.csv"),
-        Some(("psu1".into(), ChannelId::Ch1, "2026-12-17".into()))
+        (p.slot.as_str(), p.channel, p.day.as_str(), p.suffix),
+        ("psu1", ChannelId::Ch1, "2026-12-17", None)
     );
+    let p = parse_file_name("bench_left_CH3_2026-01-02_143005_ttc-test.csv").unwrap();
+    assert_eq!(p.slot, "bench_left");
+    assert_eq!(p.suffix.as_deref(), Some("143005_ttc-test"));
     assert_eq!(
-        parse_file_name("bench_left_CH3_2026-01-02.csv").map(|p| p.0),
-        Some("bench_left".into())
+        parse_file_name("psu1_CH2_2026-12-17_090000.csv")
+            .unwrap()
+            .suffix
+            .as_deref(),
+        Some("090000")
     );
     for bad in [
         "../data.db",
@@ -258,11 +269,67 @@ fn only_log_file_names_are_accepted() {
         "psu1_ch1_2026-12-17.csv",
         "psu1_CH1_2026-12-1.csv",
         "psu1_CH1_2026-12-17.txt",
+        "psu1_CH1_2026-12-17_1430.csv",
+        "psu1_CH1_2026-12-17_143005_a b.csv",
+        "psu1_CH1_2026-12-17_143005_../x.csv",
+        "psu1_CH1_2026-12-17_143005_.csv",
         "_CH1_2026-12-17.csv",
         "data.db",
     ] {
         assert_eq!(parse_file_name(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_new_file_is_named_after_its_utc_start_and_label() {
+    let t = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 3 * 3600 - 59);
+    assert_eq!(new_suffix(t, None).unwrap(), "205900");
+    assert_eq!(new_suffix(t, Some("  ")).unwrap(), "205900");
+    assert_eq!(new_suffix(t, Some("ttc-test")).unwrap(), "205900_ttc-test");
+    for bad in ["a b", "x/y", "ä", &"x".repeat(41)] {
+        assert!(new_suffix(t, Some(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_new_file_takes_the_rows_from_then_on_and_the_plot_reads_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut logger = logger(dir.path());
+    let t = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 100);
+    let mut s = state();
+    online(&mut s, 5.0, 1.0);
+    logger.record(&s, t).unwrap();
+    logger.record(&s, t + Duration::from_secs(1)).unwrap();
+
+    s.device_mut("psu1")
+        .unwrap()
+        .channel_mut(ChannelId::Ch1)
+        .unwrap()
+        .log_suffix = Some("235741_run".into());
+    online(&mut s, 7.0, 1.0);
+    logger.record(&s, t + Duration::from_secs(2)).unwrap();
+
+    assert_eq!(
+        read(dir.path(), "psu1_CH1_2026-12-17.csv").lines().count(),
+        3
+    );
+    let own = read(dir.path(), "psu1_CH1_2026-12-17_235741_run.csv");
+    assert_eq!(own.lines().count(), 2, "own header, one row");
+
+    let h = read_history(
+        dir.path(),
+        "psu1",
+        ChannelId::Ch1,
+        t,
+        t + Duration::from_secs(10),
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        h.volt,
+        [Some(5.0), Some(5.0), Some(7.0)],
+        "both files, in time order"
+    );
 }
 
 #[test]

@@ -16,6 +16,7 @@ const FILE = {
   slot: 'psu1',
   channel: 'CH1',
   day: '2026-12-17',
+  suffix: null,
   size_bytes: 5_200_000,
   rows: 86_400,
   first: 1797465600,
@@ -27,6 +28,10 @@ function serve(put: (body: { interval_secs: number }) => Response, files: unknow
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/log/new-file')) {
+        sent.push([url, JSON.parse(String(init?.body))]);
+        return { ok: true, status: 200, json: async () => ({ file: 'x.csv' }) } as Response;
+      }
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body));
         sent.push(body);
@@ -118,5 +123,36 @@ describe('LogSettingsPanel', () => {
     serve(() => ok(SETTINGS), []);
     render(LogSettingsPanel, { devices: [device()] });
     expect(await screen.findByTestId('log-files-empty')).toBeInTheDocument();
+  });
+
+  it('starts a new file for a logging channel, with the name made file safe', async () => {
+    const sent = serve(() => ok(SETTINGS));
+    render(LogSettingsPanel, { devices: [device({ channels: [channel({ logging: true })] })] });
+
+    const input = await screen.findByLabelText('Name for the new Bench Left CH1 file');
+    await userEvent.type(input, 'ttc test #2');
+    expect(screen.getByText('ttc-test-2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'New file' }));
+
+    expect(sent).toContainEqual([
+      '/api/devices/psu1/channels/CH1/log/new-file',
+      { label: 'ttc-test-2' },
+    ]);
+  });
+
+  it('shows which file a channel writes to and what a started file is', async () => {
+    serve(() => ok(SETTINGS), [
+      { ...FILE, name: 'psu1_CH1_2026-12-17_143005_run.csv', suffix: '143005_run' },
+    ]);
+    render(LogSettingsPanel, {
+      devices: [device({ channels: [channel({ logging: true, log_suffix: '143005_run' })] })],
+    });
+
+    expect(await screen.findByTestId('log-channel-psu1-CH1')).toHaveTextContent(
+      'psu1_CH1_<day>_143005_run.csv',
+    );
+    expect(await screen.findByTestId('log-file-psu1_CH1_2026-12-17_143005_run.csv')).toHaveTextContent(
+      'New file 14:30:05 UTC · run',
+    );
   });
 });

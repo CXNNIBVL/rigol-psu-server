@@ -4,9 +4,10 @@
     getLogSettings,
     listLogFiles,
     logFileUrl,
+    newLogFile,
     setLogInterval,
   } from '../api';
-  import { clockTime, fileSize, span } from '../format';
+  import { cleanLabel, clockTime, fileSize, span, suffixLabel } from '../format';
   import type { DeviceView, LogFile, LogSettings } from '../types';
 
   let { devices }: { devices: DeviceView[] } = $props();
@@ -45,6 +46,26 @@
       error = e instanceof ApiFailure ? e.detail.message : String(e);
     }
     await loadFiles();
+  }
+
+  // the name typed per channel for its next file
+  let labels = $state<Record<string, string>>({});
+  let startedBusy = $state<string | null>(null);
+
+  async function startFile(slot: string, channel: LogFile['channel']) {
+    const key = `${slot}/${channel}`;
+    error = null;
+    startedBusy = key;
+    try {
+      const label = cleanLabel(labels[key] ?? '');
+      await newLogFile(slot, channel, label || null);
+      labels[key] = '';
+      await loadFiles();
+    } catch (e) {
+      error = e instanceof ApiFailure ? e.detail.message : String(e);
+    } finally {
+      startedBusy = null;
+    }
   }
 
   async function loadFiles() {
@@ -152,11 +173,46 @@
             No channel. Switch "Log" on in a channel row on the bench.
           </span>
         {:else}
-          <ul data-testid="log-channels">
+          <ul class="space-y-2" data-testid="log-channels">
             {#each logging as { device, channel } (device.slot + channel.id)}
-              <li>
-                {device.label} {channel.id}
-                <code class="text-xs opacity-60">{device.slot}_{channel.id}_&lt;day&gt;.csv</code>
+              {@const key = `${device.slot}/${channel.id}`}
+              <li class="space-y-1" data-testid="log-channel-{device.slot}-{channel.id}">
+                <div>
+                  {device.label} {channel.id}
+                  <code class="text-xs opacity-60"
+                    >{device.slot}_{channel.id}_&lt;day&gt;{channel.log_suffix
+                      ? `_${channel.log_suffix}`
+                      : ''}.csv</code
+                  >
+                </div>
+                <div class="flex items-center gap-2">
+                  <input
+                    class="input w-44 text-sm py-1"
+                    type="text"
+                    maxlength="40"
+                    placeholder="name (optional)"
+                    aria-label="Name for the new {device.label} {channel.id} file"
+                    value={labels[key] ?? ''}
+                    oninput={(e) => (labels[key] = e.currentTarget.value)}
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') void startFile(device.slot, channel.id);
+                    }}
+                    disabled={startedBusy !== null}
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-sm preset-tonal-primary"
+                    onclick={() => startFile(device.slot, channel.id)}
+                    disabled={startedBusy !== null}
+                  >
+                    New file
+                  </button>
+                  {#if labels[key] && cleanLabel(labels[key]) !== labels[key].trim()}
+                    <span class="text-xs opacity-60">
+                      saved as <code>{cleanLabel(labels[key])}</code>
+                    </span>
+                  {/if}
+                </div>
               </li>
             {/each}
           </ul>
@@ -202,7 +258,12 @@
             <tbody>
               {#each files as f (f.name)}
                 <tr data-testid="log-file-{f.name}">
-                  <td class="whitespace-nowrap">{labelOf(f)}</td>
+                  <td class="whitespace-nowrap">
+                    {labelOf(f)}
+                    {#if f.suffix}
+                      <span class="block text-xs opacity-60">New file {suffixLabel(f.suffix)}</span>
+                    {/if}
+                  </td>
                   <td class="whitespace-nowrap tabular-nums">{f.day}</td>
                   <td class="whitespace-nowrap tabular-nums">
                     {#if f.first !== null && f.last !== null}

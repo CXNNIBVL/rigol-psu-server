@@ -40,6 +40,10 @@ pub fn router(state: AppState) -> Router {
             post(post_output),
         )
         .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
+        .route(
+            "/devices/{slot}/channels/{channel}/log/new-file",
+            post(post_new_log_file),
+        )
         .route("/log", get(get_log_settings).put(put_log_settings))
         .route("/log/files", get(get_log_files))
         .route("/log/files/{name}", get(download_log_file))
@@ -238,6 +242,57 @@ pub async fn put_logging(
     tracing::info!(slot = %slot, channel = %channel, enabled = body.enabled, "CSV logging switched");
 
     Ok(Json(Accepted { ok: true }))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct NewLogFileBody {
+    /// Optional name, letters, digits and `-`. The UTC start time is always
+    /// part of the file name.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct NewLogFile {
+    /// The file the channel writes to from now on, today's part of it.
+    pub file: String,
+}
+
+#[utoipa::path(
+    post, path = "/api/devices/{slot}/channels/{channel}/log/new-file", tag = "bench",
+    params(("slot" = String, Path,), ("channel" = String, Path,)),
+    request_body = NewLogFileBody,
+    responses(
+        (status = 200, body = NewLogFile),
+        (status = 400, description = "The name has characters a file name cannot carry",
+            body = ApiError),
+        (status = 404, description = "No such supply or channel", body = ApiError)))]
+pub async fn post_new_log_file(
+    State(state): State<AppState>,
+    Path((slot, channel)): Path<(String, String)>,
+    Json(body): Json<NewLogFileBody>,
+) -> Result<Json<NewLogFile>, ApiError> {
+    let channel = parse_channel(&channel)?;
+    if state.supervisor.snapshot().device(&slot).is_none() {
+        return Err(ApiError::from_command(psu_core::CommandError::UnknownSlot).at(&slot, None));
+    }
+    let now = std::time::SystemTime::now();
+    let suffix = psu_core::new_suffix(now, body.label.as_deref())
+        .map_err(|msg| ApiError::bad_request("VALIDATION_FAILED", msg))?;
+
+    state
+        .store
+        .start_log_file(&slot, channel, &suffix)
+        .map_err(crate::profiles::store_error)?;
+    let logged = state
+        .store
+        .logged_channels()
+        .map_err(crate::profiles::store_error)?;
+    state.supervisor.set_logging(&logged);
+
+    let day = psu_core::csvlog::utc_day(now);
+    let file = psu_core::file_name(&slot, channel, &day, Some(&suffix));
+    tracing::info!(slot = %slot, channel = %channel, file = %file, "CSV logging to a new file");
+    Ok(Json(NewLogFile { file }))
 }
 
 /// The CSV log settings, as the UI shows them.
