@@ -191,7 +191,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(logged) => supervisor.set_logging(&logged),
         Err(e) => tracing::warn!(error = %e, "could not read which channels log to CSV"),
     }
-    spawn_csv_logger(log, Arc::clone(&supervisor));
+    spawn_csv_logger(Arc::clone(&log), Arc::clone(&supervisor));
+    spawn_csv_packer(Arc::clone(&log), Arc::clone(&supervisor));
 
     let app = routes::router(state)
         .fallback(routes::fallback)
@@ -289,6 +290,40 @@ fn spawn_csv_logger(log: Arc<LogControl>, supervisor: Arc<Supervisor>) {
             }
         })
         .expect("could not start the CSV log thread");
+}
+
+/// Pack finished CSV files every few minutes, see
+/// [`psu_core::compress_finished`]. A thread of its own: packing a day of
+/// rows takes a moment, and the logger must not skip a row for it.
+fn spawn_csv_packer(log: Arc<LogControl>, supervisor: Arc<Supervisor>) {
+    std::thread::Builder::new()
+        .name("csv-pack".into())
+        .spawn(move || loop {
+            let now = std::time::SystemTime::now();
+            let day = psu_core::csvlog::utc_day(now);
+            // what the logger writes to right now must not be touched
+            let active: Vec<String> = supervisor
+                .snapshot()
+                .devices
+                .iter()
+                .flat_map(|d| {
+                    d.channels
+                        .iter()
+                        .filter(|c| c.logging)
+                        .map(|c| psu_core::file_name(&d.slot, c.id, &day, c.log_suffix.as_deref()))
+                })
+                .collect();
+            match psu_core::compress_finished(log.dir(), &active, &day, Duration::from_secs(60)) {
+                Ok(packed) => {
+                    for name in packed {
+                        tracing::info!(file = %name, "packed a finished CSV log");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "could not pack CSV logs"),
+            }
+            std::thread::sleep(Duration::from_secs(300));
+        })
+        .expect("could not start the CSV packing thread");
 }
 
 #[cfg(feature = "simulation")]

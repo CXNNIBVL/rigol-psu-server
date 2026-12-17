@@ -242,7 +242,7 @@
         </p>
       {:else}
         <p class="text-xs opacity-60">
-          Columns in every file: time_utc, unix_s, volt, curr, power, output_on, status.
+          Columns in every file: time_utc, volt, curr, power, output_on, status.
           Empty values are rows written while the supply was not answering.
         </p>
         <div class="card preset-outlined-surface-200-800 overflow-x-auto max-w-4xl">
@@ -276,7 +276,13 @@
                     {/if}
                   </td>
                   <td class="text-right tabular-nums">{f.rows.toLocaleString()}</td>
-                  <td class="text-right tabular-nums whitespace-nowrap">{fileSize(f.size_bytes)}</td>
+                  <td
+                    class="text-right tabular-nums whitespace-nowrap"
+                    title={f.compressed ? 'Packed on the server, the download is a plain CSV' : undefined}
+                  >
+                    {fileSize(f.size_bytes)}
+                    {#if f.compressed}<span class="text-xs opacity-60">gz</span>{/if}
+                  </td>
                   <td class="text-right">
                     <a
                       class="btn btn-sm preset-filled-primary-500"
@@ -293,7 +299,9 @@
           </table>
         </div>
         <p class="text-xs opacity-60">
-          Data times in local time. The files are never deleted by the server.
+          Data times in local time. Past days and files a "New file" took over from
+          are packed (gz) on the server; downloads are plain CSV. The files are never
+          deleted by the server.
         </p>
       {/if}
     </div>

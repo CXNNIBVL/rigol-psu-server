@@ -20,6 +20,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [dependencies]
+flate2.workspace = true
 dp832 = { workspace = true, features = ["serde"] }
 rusqlite.workspace = true
 utoipa = { workspace = true, optional = true }

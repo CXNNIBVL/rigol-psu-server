@@ -6,8 +6,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use dp832::{ChannelId, Measurement};
 use psu_core::{
-    new_suffix, parse_file_name, read_file, read_history, Config, CsvLogger, DeviceStatus,
-    FileIndex, LoggedChannel, OfflineCode, Supervisor, SystemState,
+    compress_finished, new_suffix, parse_file_name, read_file, read_history, Config, CsvLogger,
+    DeviceStatus, FileIndex, LoggedChannel, OfflineCode, Supervisor, SystemState,
 };
 
 const CONFIG: &str = r#"
@@ -101,8 +101,8 @@ fn writes_switched_on_channels_only_and_rolls_over_at_utc_midnight() {
 
     assert_eq!(
         read(dir.path(), "psu1_CH1_2026-12-17.csv"),
-        "time_utc,unix_s,volt,curr,power,output_on,status\n\
-         2026-12-17T23:59:59.500Z,1797551999.500,16.0000,0.2500,4.0000,1,online\n"
+        "time_utc,volt,curr,power,output_on,status\n\
+         2026-12-17T23:59:59.500Z,16.0000,0.2500,4.0000,1,online\n"
     );
     let day2 = read(dir.path(), "psu1_CH1_2026-12-18.csv");
     assert_eq!(day2.lines().count(), 2, "fresh file, fresh header");
@@ -128,7 +128,7 @@ fn an_unanswering_supply_is_logged_as_a_gap_not_as_zero() {
             .lines()
             .nth(1)
             .unwrap(),
-        "2026-12-17T23:59:59.000Z,1797551999.000,,,,,offline"
+        "2026-12-17T23:59:59.000Z,,,,,offline"
     );
 }
 
@@ -367,4 +367,76 @@ fn lists_log_files_newest_day_first_with_rows_and_span() {
     assert!(read_file(dir.path(), "notes.txt").is_err());
     assert!(read_file(dir.path(), "../psu1_CH1_2026-12-17.csv").is_err());
     assert!(read_file(dir.path(), "psu1_CH1_2026-12-17.csv").is_ok());
+}
+
+#[test]
+fn finished_files_are_packed_and_still_read_listed_and_downloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut logger = logger(dir.path());
+    let mut s = state();
+    online(&mut s, 5.0, 1.0);
+    // yesterday's day file, today's day file, and a file "New file" replaced
+    let yesterday = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 86_400 - 100);
+    let today = UNIX_EPOCH + Duration::from_secs(LAST_SECOND - 100);
+    for i in 0..3 {
+        logger
+            .record(&s, yesterday + Duration::from_secs(i))
+            .unwrap();
+        logger.record(&s, today + Duration::from_secs(i)).unwrap();
+    }
+    let ch = |s: &mut SystemState| {
+        s.device_mut("psu1")
+            .unwrap()
+            .channel_mut(ChannelId::Ch1)
+            .unwrap()
+            .log_suffix = Some("235800_old".into());
+    };
+    ch(&mut s);
+    logger.record(&s, today + Duration::from_secs(10)).unwrap();
+    let raw_yesterday = read(dir.path(), "psu1_CH1_2026-12-16.csv");
+
+    // the logger now on a newer file; no minimum age, the test has no minute
+    let active = vec!["psu1_CH1_2026-12-17_235900_new.csv".to_string()];
+    let pack = || compress_finished(dir.path(), &active, "2026-12-17", Duration::ZERO);
+    let mut packed = pack().unwrap();
+    packed.sort();
+    assert_eq!(
+        packed,
+        [
+            "psu1_CH1_2026-12-16.csv",
+            "psu1_CH1_2026-12-17_235800_old.csv"
+        ],
+        "today's day file stays, switching Log back on writes there"
+    );
+    assert!(dir.path().join("psu1_CH1_2026-12-16.csv.gz").exists());
+    assert!(!dir.path().join("psu1_CH1_2026-12-16.csv").exists());
+    assert!(dir.path().join("psu1_CH1_2026-12-17.csv").exists());
+
+    // the download is the unpacked file, byte for byte
+    assert_eq!(
+        read_file(dir.path(), "psu1_CH1_2026-12-16.csv").unwrap(),
+        raw_yesterday.as_bytes()
+    );
+    let files = FileIndex::default().list(dir.path()).unwrap();
+    let y = files.iter().find(|f| f.day == "2026-12-16").unwrap();
+    assert!(y.compressed);
+    assert_eq!(y.rows, 3);
+    let h = read_history(
+        dir.path(),
+        "psu1",
+        ChannelId::Ch1,
+        yesterday,
+        today + Duration::from_secs(20),
+        1000,
+    )
+    .unwrap();
+    assert_eq!(h.t.len(), 7, "packed and unpacked files alike");
+
+    // a second run finds nothing more to do
+    assert!(pack().unwrap().is_empty());
+
+    // the minimum age holds back a file written just now
+    std::fs::write(dir.path().join("psu2_CH1_2026-12-01.csv"), "time_utc\n").unwrap();
+    let held = compress_finished(dir.path(), &[], "2026-12-17", Duration::from_secs(60));
+    assert!(held.unwrap().is_empty());
 }

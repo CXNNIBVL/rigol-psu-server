@@ -18,6 +18,7 @@ const FILE = {
   day: '2026-12-17',
   suffix: null,
   size_bytes: 5_200_000,
+  compressed: false,
   rows: 86_400,
   first: 1797465600,
   last: 1797465600 + 3 * 3600 + 12 * 60,
@@ -115,6 +116,7 @@ describe('LogSettingsPanel', () => {
     expect(row).toHaveTextContent('(3 h 12 min)');
     expect(row).toHaveTextContent('86,400');
     expect(row).toHaveTextContent('5.2 MB');
+    expect(row).not.toHaveTextContent('gz');
     const link = screen.getByRole('link', { name: 'Download psu1_CH1_2026-12-17.csv' });
     expect(link).toHaveAttribute('href', '/api/log/files/psu1_CH1_2026-12-17.csv');
   });
@@ -153,6 +155,17 @@ describe('LogSettingsPanel', () => {
     );
     expect(await screen.findByTestId('log-file-psu1_CH1_2026-12-17_143005_run.csv')).toHaveTextContent(
       new RegExp(`started ${new Date(Date.UTC(2026, 11, 17, 14, 30, 5)).toLocaleTimeString('en-GB', { hour12: false })} · run`),
+    );
+  });
+
+  it('marks a packed file, the download stays a plain csv', async () => {
+    serve(() => ok(SETTINGS), [{ ...FILE, compressed: true, size_bytes: 54_000 }]);
+    render(LogSettingsPanel, { devices: [device()] });
+    const row = await screen.findByTestId('log-file-psu1_CH1_2026-12-17.csv');
+    expect(row).toHaveTextContent('54 kB gz');
+    expect(screen.getByRole('link', { name: /Download/ })).toHaveAttribute(
+      'href',
+      '/api/log/files/psu1_CH1_2026-12-17.csv',
     );
   });
 });

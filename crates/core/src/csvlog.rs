@@ -15,7 +15,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
+
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +28,7 @@ use dp832::ChannelId;
 
 use crate::model::{DeviceStatus, OfflineCode, SystemState};
 
-const HEADER: &str = "time_utc,unix_s,volt,curr,power,output_on,status";
+const HEADER: &str = "time_utc,volt,curr,power,output_on,status";
 
 struct OpenFile {
     name: String,
@@ -127,11 +131,6 @@ impl CsvLogger {
 
         let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let (day, time_utc) = utc_stamp(since_epoch);
-        let unix_s = format!(
-            "{}.{:03}",
-            since_epoch.as_secs(),
-            since_epoch.subsec_millis()
-        );
 
         std::fs::create_dir_all(&self.dir)?;
 
@@ -167,7 +166,7 @@ impl CsvLogger {
             let file = open_file(&mut self.files, &self.dir, &device.slot, channel.id, &name)?;
             writeln!(
                 file.out,
-                "{time_utc},{unix_s},{volt},{curr},{power},{output_on},{status}"
+                "{time_utc},{volt},{curr},{power},{output_on},{status}"
             )?;
             file.out.flush()?;
         }
@@ -278,15 +277,6 @@ pub struct History {
     pub rows_per_point: usize,
 }
 
-impl History {
-    fn default_one() -> Self {
-        Self {
-            rows_per_point: 1,
-            ..Default::default()
-        }
-    }
-}
-
 /// Read `slot`/`id` from the day files covering `since..=until`, thinned to at
 /// most `max_points` by averaging runs of consecutive rows. A missing day file
 /// is no error, the channel was just not logging then.
@@ -314,24 +304,16 @@ pub fn read_history(
         .collect();
 
     // every file of the channel on those days: the plain day file and the
-    // ones started with "New file"
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(History::default_one()),
-        Err(e) => return Err(e),
-    };
+    // ones started with "New file", packed or not
     let mut rows: Vec<(f64, [Option<f64>; 3])> = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        let Some(p) = parse_file_name(&name) else {
-            continue;
-        };
+    for f in scan(dir)? {
+        let p = &f.parsed;
         if p.slot != slot || p.channel != id || !days.contains(&p.day) {
             continue;
         }
-        let text = std::fs::read_to_string(dir.join(&name))?;
         rows.extend(
-            text.lines()
+            f.text(dir)?
+                .lines()
                 .skip(1)
                 .filter_map(parse_row)
                 .filter(|(t, _)| *t >= since_s && *t <= until_s),
@@ -369,7 +351,10 @@ pub struct LogFile {
     /// `HHMMSS` or `HHMMSS_<label>` for a file started with "New file", `None`
     /// for the plain day file.
     pub suffix: Option<String>,
+    /// On disk, so packed for a compressed file.
     pub size_bytes: u64,
+    /// Lies on disk as `.csv.gz`. Downloads come unpacked all the same.
+    pub compressed: bool,
     /// Data rows, the header not counted.
     pub rows: usize,
     /// Unix seconds of the first and last row, `None` for an empty file.
@@ -437,12 +422,127 @@ fn parse_at(stem: &str, at: usize) -> Option<ParsedName> {
     })
 }
 
-/// Read a log file, `name` checked with [`parse_file_name`] first.
+/// Read a log file, `name` checked with [`parse_file_name`] first. A
+/// compressed file is handed out unpacked, under the same `.csv` name.
 pub fn read_file(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
     if parse_file_name(name).is_none() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "no such log file"));
     }
-    std::fs::read(dir.join(name))
+    match std::fs::read(dir.join(name)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut out = Vec::new();
+            GzDecoder::new(File::open(dir.join(format!("{name}.gz")))?).read_to_end(&mut out)?;
+            Ok(out)
+        }
+        other => other,
+    }
+}
+
+/// A log file on disk: the `.csv` name the API uses, and whether it lies there
+/// as `.csv` or as `.csv.gz`.
+struct OnDisk {
+    name: String,
+    parsed: ParsedName,
+    compressed: bool,
+    meta: std::fs::Metadata,
+}
+
+impl OnDisk {
+    fn path(&self, dir: &Path) -> PathBuf {
+        if self.compressed {
+            dir.join(format!("{}.gz", self.name))
+        } else {
+            dir.join(&self.name)
+        }
+    }
+
+    fn text(&self, dir: &Path) -> io::Result<String> {
+        let mut text = String::new();
+        if self.compressed {
+            GzDecoder::new(File::open(self.path(dir))?).read_to_string(&mut text)?;
+        } else {
+            File::open(self.path(dir))?.read_to_string(&mut text)?;
+        }
+        Ok(text)
+    }
+}
+
+/// Every log file in `dir`. Should a crash have left a file both packed and
+/// unpacked, the unpacked one counts: it is the one that was being written.
+fn scan(dir: &Path) -> io::Result<Vec<OnDisk>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found: BTreeMap<String, OnDisk> = BTreeMap::new();
+    for entry in entries {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let (name, compressed) = match file.strip_suffix(".gz") {
+            Some(n) => (n.to_string(), true),
+            None => (file, false),
+        };
+        let Some(parsed) = parse_file_name(&name) else {
+            continue;
+        };
+        let meta = entry.metadata()?;
+        if !meta.is_file() || (compressed && found.contains_key(&name)) {
+            continue;
+        }
+        found.insert(
+            name.clone(),
+            OnDisk {
+                name,
+                parsed,
+                compressed,
+                meta,
+            },
+        );
+    }
+    Ok(found.into_values().collect())
+}
+
+/// Pack every file nobody writes to any more: days before `today`, and files
+/// a "New file" has taken over from. Today's day file stays as it is, because
+/// switching "Log" off and on writes there again. `active` are the files the
+/// logger writes to now; a file written less than `min_age` ago is left alone
+/// too, so nothing is packed under a row that is still on its way.
+///
+/// Packing goes through a temporary file and a rename, so a crash leaves the
+/// unpacked file, never half of a packed one. Returns the packed names.
+pub fn compress_finished(
+    dir: &Path,
+    active: &[String],
+    today: &str,
+    min_age: Duration,
+) -> io::Result<Vec<String>> {
+    let now = SystemTime::now();
+    let mut packed = Vec::new();
+    for f in scan(dir)? {
+        let settled = f
+            .meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= min_age);
+        let todays_day_file = f.parsed.day == today && f.parsed.suffix.is_none();
+        if f.compressed || active.contains(&f.name) || todays_day_file || !settled {
+            continue;
+        }
+        let raw = dir.join(&f.name);
+        let gz = dir.join(format!("{}.gz", f.name));
+        let tmp = dir.join(format!("{}.gz.tmp", f.name));
+        {
+            let mut enc = GzEncoder::new(File::create(&tmp)?, Compression::default());
+            io::copy(&mut File::open(&raw)?, &mut enc)?;
+            enc.finish()?.sync_all()?;
+        }
+        std::fs::rename(&tmp, &gz)?;
+        std::fs::remove_file(&raw)?;
+        packed.push(f.name);
+    }
+    Ok(packed)
 }
 
 /// Rows and time span of one file.
@@ -453,10 +553,9 @@ struct Summary {
     last: Option<f64>,
 }
 
-fn summarize(path: &Path) -> io::Result<Summary> {
-    let text = std::fs::read_to_string(path)?;
+fn summarize(text: &str) -> Summary {
     let mut lines = text.lines().skip(1).filter(|l| !l.is_empty());
-    let unix = |l: &str| l.split(',').nth(1).and_then(|v| v.parse().ok());
+    let time = |l: &str| l.split(',').next().and_then(parse_utc);
     let first = lines.next();
     let mut rows = usize::from(first.is_some());
     let mut last = first;
@@ -464,63 +563,45 @@ fn summarize(path: &Path) -> io::Result<Summary> {
         rows += 1;
         last = Some(l);
     }
-    Ok(Summary {
+    Summary {
         rows,
-        first: first.and_then(unix),
-        last: last.and_then(unix),
-    })
+        first: first.and_then(time),
+        last: last.and_then(time),
+    }
 }
 
 /// The file list, with rows and time span remembered per file: counting them
 /// means reading the file, and only today's files still change.
 #[derive(Default)]
 pub struct FileIndex {
-    seen: Mutex<BTreeMap<String, (u64, SystemTime, Summary)>>,
+    seen: Mutex<BTreeMap<String, (u64, SystemTime, bool, Summary)>>,
 }
 
 impl FileIndex {
     /// Every log file in `dir`, newest day first. A missing directory is an
     /// empty list, nothing has been logged yet.
     pub fn list(&self, dir: &Path) -> io::Result<Vec<LogFile>> {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
         let mut seen = self.seen.lock().unwrap();
         let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(ParsedName {
-                slot,
-                channel,
-                day,
-                suffix,
-            }) = parse_file_name(&name)
-            else {
-                continue;
-            };
-            let meta = entry.metadata()?;
-            if !meta.is_file() {
-                continue;
-            }
-            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-            let summary = match seen.get(&name) {
-                Some((len, at, s)) if *len == meta.len() && *at == modified => *s,
+        for f in scan(dir)? {
+            let modified = f.meta.modified().unwrap_or(UNIX_EPOCH);
+            let len = f.meta.len();
+            let summary = match seen.get(&f.name) {
+                Some((l, at, c, s)) if *l == len && *at == modified && *c == f.compressed => *s,
                 _ => {
-                    let s = summarize(&entry.path())?;
-                    seen.insert(name.clone(), (meta.len(), modified, s));
+                    let s = summarize(&f.text(dir)?);
+                    seen.insert(f.name.clone(), (len, modified, f.compressed, s));
                     s
                 }
             };
             files.push(LogFile {
-                name,
-                slot,
-                channel,
-                day,
-                suffix,
-                size_bytes: meta.len(),
+                name: f.name,
+                slot: f.parsed.slot,
+                channel: f.parsed.channel,
+                day: f.parsed.day,
+                suffix: f.parsed.suffix,
+                size_bytes: len,
+                compressed: f.compressed,
                 rows: summary.rows,
                 first: summary.first,
                 last: summary.last,
@@ -539,13 +620,25 @@ impl FileIndex {
     }
 }
 
-/// `unix_s` and the three values of one CSV row, `None` for a broken row.
+/// The time as unix seconds and the three values of one CSV row, `None` for
+/// a broken row.
 fn parse_row(line: &str) -> Option<(f64, [Option<f64>; 3])> {
     let mut f = line.split(',');
-    let _time_utc = f.next()?;
-    let t = f.next()?.parse().ok()?;
+    let t = parse_utc(f.next()?)?;
     let mut value = || f.next().map(|v| v.parse().ok());
     Some((t, [value()?, value()?, value()?]))
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ`, as the rows carry it, to unix seconds.
+fn parse_utc(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    if b.len() != 24 || b[10] != b'T' || b[23] != b'Z' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let days = days_from_civil(num(0..4)?, num(5..7)? as u32, num(8..10)? as u32);
+    let secs = days * 86_400 + num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    Some(secs as f64 + num(20..23)? as f64 / 1000.0)
 }
 
 /// `YYYY-MM-DD` of `t` in UTC, the day part of the file names.
@@ -569,6 +662,17 @@ fn utc_stamp(since_epoch: Duration) -> (String, String) {
     (day, time)
 }
 
+/// A civil date to days since 1970-01-01, the inverse of [`civil_from_days`].
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = i64::from((m + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm), so the
 /// file names need no date crate.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -587,6 +691,16 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_stamps_parse_back() {
+        for ms in [0u64, 1_709_210_096_789, 1_797_551_999_500] {
+            let (_, text) = utc_stamp(Duration::from_millis(ms));
+            assert_eq!(parse_utc(&text), Some(ms as f64 / 1000.0), "{text}");
+        }
+        assert_eq!(parse_utc("2026-12-17 12:00:00.000Z"), None);
+        assert_eq!(parse_utc("1797508873.700"), None);
+    }
 
     #[test]
     fn utc_stamps_match_known_dates() {

@@ -165,7 +165,10 @@ export interface LogFile {
   day: string;
   /** `HHMMSS` or `HHMMSS_<name>` for a file started with "New file". */
   suffix: string | null;
+  /** On disk, packed for a compressed file. */
   size_bytes: number;
+  /** Lies on disk as `.csv.gz`; downloads come unpacked all the same. */
+  compressed: boolean;
   rows: number;
   /** Unix seconds, null for an empty file. */
   first: number | null;
