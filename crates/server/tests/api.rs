@@ -69,6 +69,11 @@ fn harness() -> Harness {
     let state = AppState {
         supervisor: Arc::clone(&supervisor),
         store: Arc::new(psu_core::Store::in_memory().unwrap()),
+        log: Arc::new(psu_core::LogControl::new(
+            "/nonexistent/log",
+            config.poll.measurement_interval(),
+            std::time::Duration::from_secs(1),
+        )),
         #[cfg(feature = "simulation")]
         simulation: None,
     };
@@ -420,5 +425,49 @@ async fn logging_an_unknown_slot_or_channel_is_a_404() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
+    h.supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_log_interval_is_set_within_the_poll_rate_and_an_hour() {
+    let h = harness();
+    let get = || {
+        Request::builder()
+            .uri("/api/log")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let json = body_json(h.router.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(json["interval_secs"], 1.0);
+    // the test config polls at 50 Hz
+    assert_eq!(json["min_interval_secs"], 0.02);
+    assert_eq!(json["max_interval_secs"], 3600.0);
+    assert_eq!(json["dir"], "/nonexistent/log");
+
+    let response = h
+        .router
+        .clone()
+        .oneshot(put("/api/log", serde_json::json!({ "interval_secs": 5.0 })))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["interval_secs"], 5.0);
+
+    for bad in [0.0, 0.01, -1.0, 3601.0] {
+        let response = h
+            .router
+            .clone()
+            .oneshot(put("/api/log", serde_json::json!({ "interval_secs": bad })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let json = body_json(h.router.clone().oneshot(get()).await.unwrap()).await;
+    assert_eq!(
+        json["interval_secs"], 5.0,
+        "a refused value changes nothing"
+    );
+
     h.supervisor.shutdown().await;
 }

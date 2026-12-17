@@ -50,20 +50,21 @@ idle_timeout_secs = 60
 [log]
 # Channels switched to logging in the UI (the "Log" toggle in each channel row)
 # get their voltage, current and power written to CSV, one file per channel and
-# UTC day. Which channels log is kept in the database and survives a restart:
+# UTC day:
 #   <dir>/<slot>_<CH>_<YYYY-MM-DD>.csv
 #   time_utc,unix_s,volt,curr,power,output_on,status
 # While a supply is not answering the row is still written, with the value
 # fields empty, so a gap shows as a gap and not as 0 V. Old files are never
 # deleted by the server.
 #
+# Which channels log and how often (Settings tab, default 1 s, at least one
+# measurement poll) is set in the UI and kept in the database. Only the
+# directory is set here: the API has no authentication, so a path is not
+# something it gets to choose.
+#
 # The directory must be writable by the service; the shipped unit only allows
-# /var/lib/rigol-psu. Both keys are optional, these are the defaults.
+# /var/lib/rigol-psu. Optional, this is the default.
 dir = "/var/lib/rigol-psu/log"
-
-# Seconds between two rows. Going below 1 / poll.measurement_hz only repeats
-# the same reading.
-interval_secs = 1.0
 
 # ---------------------------------------------------------------------------
 # One [[psu]] block per supply.

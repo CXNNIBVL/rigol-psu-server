@@ -19,7 +19,9 @@ use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use crate::error::ApiError;
-use crate::routes::{Accepted, LoggingBody, OutputBody, ProtectionBody, SetpointBody};
+use crate::routes::{
+    Accepted, LogSettings, LogSettingsBody, LoggingBody, OutputBody, ProtectionBody, SetpointBody,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -39,6 +41,8 @@ use crate::routes::{Accepted, LoggingBody, OutputBody, ProtectionBody, SetpointB
         crate::routes::put_protection,
         crate::routes::post_output,
         crate::routes::put_logging,
+        crate::routes::get_log_settings,
+        crate::routes::put_log_settings,
         crate::profiles::list_presets,
         crate::profiles::get_preset,
         crate::profiles::create_preset,
@@ -58,7 +62,7 @@ use crate::routes::{Accepted, LoggingBody, OutputBody, ProtectionBody, SetpointB
         SystemState, DeviceView, DeviceStatus, ChannelView, Limits, OfflineCode,
         ClampViolation, ChannelPreset, NewChannelPreset, DeviceProfile, NewDeviceProfile,
         ProfileBinding, NewProfileBinding, Claim,
-        SetpointBody, ProtectionBody, OutputBody, LoggingBody, Accepted, ApiError,
+        SetpointBody, ProtectionBody, OutputBody, LoggingBody, LogSettings, LogSettingsBody, Accepted, ApiError,
     )),
     modifiers(&NoteOnAccess),
     tags(

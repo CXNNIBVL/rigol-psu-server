@@ -42,7 +42,7 @@ fn state() -> SystemState {
 }
 
 fn logger(dir: &Path) -> CsvLogger {
-    CsvLogger::new(dir, Duration::from_secs(1))
+    CsvLogger::new(dir)
 }
 
 fn online(state: &mut SystemState, volt: f64, curr: f64) {

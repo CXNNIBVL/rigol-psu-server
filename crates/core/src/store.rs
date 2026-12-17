@@ -31,6 +31,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         4,
         include_str!("../../../migrations/004_channel_logging.sql"),
     ),
+    (5, include_str!("../../../migrations/005_settings.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -712,5 +713,31 @@ impl Store {
                 Ok((slot, channel))
             })
             .collect()
+    }
+}
+
+impl Store {
+    // -- settings -----------------------------------------------------------
+
+    /// A setting changed from the UI, `None` if it was never set.
+    pub fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 }

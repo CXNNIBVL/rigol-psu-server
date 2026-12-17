@@ -368,3 +368,21 @@ fn logging_is_switched_per_channel_and_survives_a_reopen() {
     s.set_logging("psu1", ChannelId::Ch1, false).unwrap();
     assert_eq!(s.logged_channels().unwrap().len(), 1);
 }
+
+#[test]
+fn settings_are_kept_across_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.setting("log.interval_secs").unwrap(), None);
+    s.set_setting("log.interval_secs", "2").unwrap();
+    s.set_setting("log.interval_secs", "0.5").unwrap();
+    drop(s);
+
+    let s = Store::open(&path).unwrap();
+    assert_eq!(
+        s.setting("log.interval_secs").unwrap().as_deref(),
+        Some("0.5")
+    );
+}

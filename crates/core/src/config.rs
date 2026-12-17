@@ -117,33 +117,22 @@ impl LockConfig {
     }
 }
 
-/// Where and how often channels switched to logging in the UI are written to
-/// CSV. Which channels is not configured here, it is kept in the store.
+/// Where channels switched to logging in the UI are written to CSV. Which
+/// channels and how often is set in the UI and kept in the store.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     /// One file per channel and UTC day lands here. Must be writable by the
     /// service, which under the shipped unit means somewhere below
-    /// `/var/lib/rigol-psu`.
+    /// `/var/lib/rigol-psu`. Not settable from the UI on purpose: the API has
+    /// no authentication, and a path is something it should not choose.
     #[serde(default = "LogConfig::default_dir")]
     pub dir: PathBuf,
-    /// Seconds between two rows. Faster than `poll.measurement_hz` only
-    /// repeats the same reading.
-    #[serde(default = "LogConfig::default_interval")]
-    pub interval_secs: f64,
 }
 
 impl LogConfig {
     fn default_dir() -> PathBuf {
         PathBuf::from("/var/lib/rigol-psu/log")
-    }
-
-    fn default_interval() -> f64 {
-        1.0
-    }
-
-    pub fn interval(&self) -> Duration {
-        Duration::from_secs_f64(self.interval_secs)
     }
 }
 
@@ -151,7 +140,6 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             dir: Self::default_dir(),
-            interval_secs: Self::default_interval(),
         }
     }
 }
@@ -235,13 +223,6 @@ impl Config {
             return Err(invalid(format!(
                 "poll.setpoint_hz must be a positive number, got {}",
                 self.poll.setpoint_hz
-            )));
-        }
-
-        if !(self.log.interval_secs.is_finite() && self.log.interval_secs > 0.0) {
-            return Err(invalid(format!(
-                "log.interval_secs must be a positive number, got {}",
-                self.log.interval_secs
             )));
         }
 

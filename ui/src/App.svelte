@@ -8,6 +8,7 @@
   import BenchView from './lib/components/BenchView.svelte';
   import ProfilesPanel from './lib/components/ProfilesPanel.svelte';
   import PresetsPanel from './lib/components/PresetsPanel.svelte';
+  import LogSettingsPanel from './lib/components/LogSettingsPanel.svelte';
   import NavIcon from './lib/components/NavIcon.svelte';
 
   const bench = new Bench();
@@ -105,6 +106,7 @@
     {:else if tab === 'profiles'}
       <ProfilesPanel {devices} />
     {:else if tab === 'presets'}
+      <LogSettingsPanel {devices} />
       <PresetsPanel />
     {:else if bench.snapshot}
       <BenchView {devices} connected={bench.connection === 'open'} />

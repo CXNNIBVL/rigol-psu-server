@@ -5,6 +5,7 @@ import type {
   ChannelId,
   ChannelPreset,
   DeviceProfile,
+  LogSettings,
   Protection,
   Setpoint,
 } from './types';
@@ -52,6 +53,11 @@ export const setOutput = (slot: string, channel: ChannelId, on: boolean) =>
 
 export const setLogging = (slot: string, channel: ChannelId, enabled: boolean) =>
   send(`/api/devices/${slot}/channels/${channel}/log`, 'PUT', { enabled });
+
+export const getLogSettings = () => request<LogSettings>('/api/log', 'GET');
+
+export const setLogInterval = (interval_secs: number) =>
+  request<LogSettings>('/api/log', 'PUT', { interval_secs });
 
 // -- presets and profiles ---------------------------------------------------
 

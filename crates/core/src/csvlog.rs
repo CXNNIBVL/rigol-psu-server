@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dp832::ChannelId;
 
-use crate::config::Config;
 use crate::model::{DeviceStatus, SystemState};
 
 const HEADER: &str = "time_utc,unix_s,volt,curr,power,output_on,status";
@@ -31,31 +31,76 @@ struct OpenFile {
     out: BufWriter<File>,
 }
 
-pub struct CsvLogger {
+/// The longest interval the UI may set. Past an hour a CSV is the wrong tool.
+pub const MAX_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// The store key of the interval.
+pub const INTERVAL_KEY: &str = "log.interval_secs";
+
+/// The log settings that change at runtime, shared between the API, which sets
+/// them, and the logger thread, which reads them every row.
+pub struct LogControl {
     dir: PathBuf,
-    interval: Duration,
-    files: BTreeMap<(String, ChannelId), OpenFile>,
+    /// Faster than the measurement poll only repeats the same reading, so
+    /// that is the floor.
+    min_interval: Duration,
+    interval: RwLock<Duration>,
 }
 
-impl CsvLogger {
-    pub fn new(dir: impl Into<PathBuf>, interval: Duration) -> Self {
+impl LogControl {
+    /// `interval` is clamped into `[min_interval, MAX_INTERVAL]`.
+    pub fn new(dir: impl Into<PathBuf>, min_interval: Duration, interval: Duration) -> Self {
         Self {
             dir: dir.into(),
-            interval,
-            files: BTreeMap::new(),
+            min_interval,
+            interval: RwLock::new(interval.clamp(min_interval, MAX_INTERVAL)),
         }
-    }
-
-    pub fn from_config(config: &Config) -> Self {
-        Self::new(config.log.dir.clone(), config.log.interval())
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
+    pub fn min_interval(&self) -> Duration {
+        self.min_interval
+    }
+
     pub fn interval(&self) -> Duration {
-        self.interval
+        *self.interval.read().unwrap()
+    }
+
+    /// Refuses, rather than clamps, an interval out of range: a value the UI
+    /// sent and the server quietly changed would be a surprise.
+    pub fn set_interval(&self, secs: f64) -> Result<Duration, String> {
+        let min = self.min_interval.as_secs_f64();
+        let max = MAX_INTERVAL.as_secs_f64();
+        // a tiny tolerance, 1 / 2 Hz must be accepted as the 0.5 the UI shows
+        if !(secs.is_finite() && secs >= min - 1e-9 && secs <= max) {
+            return Err(format!(
+                "the log interval must be between {min} s and {max} s, got {secs}"
+            ));
+        }
+        let interval = Duration::from_secs_f64(secs).max(self.min_interval);
+        *self.interval.write().unwrap() = interval;
+        Ok(interval)
+    }
+}
+
+pub struct CsvLogger {
+    dir: PathBuf,
+    files: BTreeMap<(String, ChannelId), OpenFile>,
+}
+
+impl CsvLogger {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            files: BTreeMap::new(),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Append one row per channel with logging on, taken from `state` and

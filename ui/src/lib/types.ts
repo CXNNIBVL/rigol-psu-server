@@ -142,3 +142,11 @@ export interface DeviceProfile {
   /** In power-up order. */
   bindings: ProfileBinding[];
 }
+
+/** CSV log settings. The directory comes from the config file and is read only. */
+export interface LogSettings {
+  dir: string;
+  interval_secs: number;
+  min_interval_secs: number;
+  max_interval_secs: number;
+}

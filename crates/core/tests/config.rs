@@ -191,7 +191,6 @@ fn rejects_a_config_with_no_supplies() {
 #[test]
 fn applies_documented_log_defaults() {
     let config = parse(VALID).unwrap();
-    assert_eq!(config.log.interval_secs, 1.0);
     assert_eq!(
         config.log.dir,
         std::path::Path::new("/var/lib/rigol-psu/log")
@@ -199,7 +198,8 @@ fn applies_documented_log_defaults() {
 }
 
 #[test]
-fn rejects_a_non_positive_log_interval() {
-    let text = VALID.replacen("\n[[psu]]", "\n[log]\ninterval_secs = 0\n\n[[psu]]", 1);
-    assert!(parse(&text).unwrap_err().contains("log.interval_secs"));
+fn the_log_interval_is_no_config_setting() {
+    // set in the UI and kept in the store, a stale copy here would only confuse
+    let text = VALID.replacen("\n[[psu]]", "\n[log]\ninterval_secs = 1.0\n\n[[psu]]", 1);
+    assert!(parse(&text).is_err());
 }

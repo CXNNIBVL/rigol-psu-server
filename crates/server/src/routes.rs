@@ -18,6 +18,7 @@ use crate::error::ApiError;
 pub struct AppState {
     pub supervisor: Arc<Supervisor>,
     pub store: Arc<psu_core::Store>,
+    pub log: Arc<psu_core::LogControl>,
     #[cfg(feature = "simulation")]
     pub simulation: Option<Arc<crate::simulation::SimRegistry>>,
 }
@@ -39,6 +40,7 @@ pub fn router(state: AppState) -> Router {
             post(post_output),
         )
         .route("/devices/{slot}/channels/{channel}/log", put(put_logging))
+        .route("/log", get(get_log_settings).put(put_log_settings))
         .route("/stream", get(stream))
         .route("/openapi.json", get(openapi_json))
         .merge(crate::profiles::routes());
@@ -230,6 +232,66 @@ pub async fn put_logging(
     tracing::info!(slot = %slot, channel = %channel, enabled = body.enabled, "CSV logging switched");
 
     Ok(Json(Accepted { ok: true }))
+}
+
+/// The CSV log settings, as the UI shows them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogSettings {
+    /// Where the files go. Set in the config file only.
+    pub dir: String,
+    pub interval_secs: f64,
+    /// One measurement poll; faster would only repeat readings.
+    pub min_interval_secs: f64,
+    pub max_interval_secs: f64,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct LogSettingsBody {
+    pub interval_secs: f64,
+}
+
+fn log_settings(log: &psu_core::LogControl) -> LogSettings {
+    LogSettings {
+        dir: log.dir().display().to_string(),
+        interval_secs: log.interval().as_secs_f64(),
+        min_interval_secs: log.min_interval().as_secs_f64(),
+        max_interval_secs: psu_core::csvlog::MAX_INTERVAL.as_secs_f64(),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/log", tag = "bench",
+    responses((status = 200, body = LogSettings)))]
+pub async fn get_log_settings(State(state): State<AppState>) -> Json<LogSettings> {
+    Json(log_settings(&state.log))
+}
+
+#[utoipa::path(
+    put, path = "/api/log", tag = "bench",
+    request_body = LogSettingsBody,
+    responses(
+        (status = 200, body = LogSettings),
+        (status = 400, description = "The interval is out of range", body = ApiError)))]
+pub async fn put_log_settings(
+    State(state): State<AppState>,
+    Json(body): Json<LogSettingsBody>,
+) -> Result<Json<LogSettings>, ApiError> {
+    let interval = state
+        .log
+        .set_interval(body.interval_secs)
+        .map_err(|msg| ApiError::bad_request("VALIDATION_FAILED", msg))?;
+    state
+        .store
+        .set_setting(
+            psu_core::csvlog::INTERVAL_KEY,
+            &interval.as_secs_f64().to_string(),
+        )
+        .map_err(crate::profiles::store_error)?;
+    tracing::info!(
+        interval_secs = interval.as_secs_f64(),
+        "CSV log interval changed"
+    );
+    Ok(Json(log_settings(&state.log)))
 }
 
 /// Full state snapshots, pushed on every publish tick.
