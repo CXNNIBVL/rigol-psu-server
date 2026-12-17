@@ -30,9 +30,9 @@
     { label: '24 h', secs: 86400 },
   ];
   const UNITS: Record<Quantity, { title: string; unit: string; digits: number }> = {
-    volt: { title: 'Voltage', unit: 'V', digits: 3 },
+    volt: { title: 'Voltage', unit: 'V', digits: 4 },
     curr: { title: 'Current', unit: 'A', digits: 4 },
-    power: { title: 'Power', unit: 'W', digits: 3 },
+    power: { title: 'Power', unit: 'W', digits: 4 },
   };
   const STORE = 'rigol-psu.plot';
 
@@ -186,7 +186,12 @@
               grid: { stroke: GRID, width: 1 },
               ticks: { stroke: GRID, width: 1 },
               size: 70,
-              values: (_u, vals) => vals.map((v) => `${+v.toFixed(digits)} ${unit}`),
+              // as many decimals as the tick step needs, zoomed in on a
+              // flat rail fixed ones would print the same label twice
+              values: (_u, vals, _axis, _space, incr) => {
+                const d = Math.min(6, Math.max(0, -Math.floor(Math.log10(incr) + 1e-9)));
+                return vals.map((v) => `${v.toFixed(d)} ${unit}`);
+              },
             },
           ],
           series: [
@@ -363,6 +368,9 @@
     border-width: 2px 0 0 0 !important;
     background: none !important;
     vertical-align: middle;
+  }
+  :global(.u-legend .u-series:first-child .u-marker) {
+    display: none;
   }
   :global(.u-select) {
     background: rgba(255, 255, 255, 0.08);
